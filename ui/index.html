@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orla</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div id="tools" data-tauri-drag-region>
+    <div id="lights">
+      <button id="w-close" title="Fechar" aria-label="Fechar"><svg viewBox="0 0 12 12"><path d="M3.8 3.8l4.4 4.4M8.2 3.8L3.8 8.2"/></svg></button>
+      <button id="w-min" title="Minimizar" aria-label="Minimizar"><svg viewBox="0 0 12 12"><path d="M3.2 6h5.6"/></svg></button>
+      <button id="w-max" title="Maximizar" aria-label="Maximizar"><svg viewBox="0 0 12 12"><path d="M6 3.2v5.6M3.2 6h5.6"/></svg></button>
+    </div>
+    <div class="cap"><button id="side" title="Barra lateral" aria-label="Barra lateral"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 5v14M5.8 8.5h1.6M5.8 11.3h1.6"/></svg></button></div>
+    <div class="cap">
+      <button data-do="back" id="back" title="Voltar" aria-label="Voltar"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
+      <button data-do="forward" id="fwd" title="Avançar" aria-label="Avançar"><svg viewBox="0 0 24 24"><path d="M9.5 5.500L16 12l-6.5 6.5"/></svg></button>
+    </div>
+    <div class="grow" data-tauri-drag-region></div>
+    <form id="addr" class="cap" autocomplete="off">
+      <span id="state"></span>
+      <input id="url" type="text" spellcheck="false" placeholder="Buscar ou digitar endereço" aria-label="Endereço">
+      <button id="shield" type="button" hidden><svg viewBox="0 0 24 24"><path d="M12 3.500l6.5 2.700v5c0 4-2.7 7.3-6.5 8.8-3.8-1.5-6.5-4.8-6.5-8.800v-5z"/></svg><span id="count"></span></button>
+      <button id="star" type="button" title="Adicionar aos favoritos" aria-label="Adicionar aos favoritos"><svg viewBox="0 0 24 24"><path d="M12 4l2.45 5.05 5.55.780-4.03 3.9.970 5.520L12 16.620l-4.94 2.63.970-5.520L4 9.830l5.55-.780z"/></svg></button>
+      <button id="reload" type="button" title="Recarregar" aria-label="Recarregar"><svg class="r" viewBox="0 0 24 24"><path d="M18.5 12a6.5 6.5 0 1 1-1.9-4.600L18.5 9.200M18.5 5v4.200h-4.2"/></svg><svg class="x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+    </form>
+    <div class="grow" data-tauri-drag-region></div>
+    <div class="cap">
+      <button id="down" title="Downloads" aria-label="Downloads"><svg viewBox="0 0 24 24"><path d="M12 5v9.500M7.8 10.800L12 15l4.2-4.200M5.5 19h13"/></svg></button>
+      <button data-do="new-tab" title="Nova aba" aria-label="Nova aba"><svg viewBox="0 0 24 24"><path d="M12 5.500v13M5.5 12h13"/></svg></button>
+      <button id="more" title="Mais" aria-label="Mais opções"><svg viewBox="0 0 24 24" class="dots"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg></button>
+    </div>
+    <button id="me" title="Entrar com o Google" aria-label="Conta Google"></button>
+  </div>
+  <div id="tabs" role="tablist" aria-label="Abas"></div>
+</header>
+
+<aside id="sidebar" hidden>
+  <nav id="lists" role="tablist" aria-label="Listas"></nav>
+  <div id="list"></div>
+</aside>
+
+<main id="start">
+  <svg id="waves" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="gs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s1"/><stop offset="1" class="s2"/></linearGradient>
+      <linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="a1"/><stop offset="1" class="a2"/></linearGradient>
+      <linearGradient id="gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="b1"/><stop offset="1" class="b2"/></linearGradient>
+      <linearGradient id="gc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="c1"/><stop offset="1" class="c2"/></linearGradient>
+    </defs>
+    <rect width="1600" height="1000" fill="url(#gs)"/>
+    <circle cx="1330" cy="330" r="95" class="sun"/>
+    <path fill="url(#ga)" d="M0 560C220 480 420 500 640 560s470 90 960-50v490H0z"/>
+    <path fill="url(#gb)" d="M0 700C260 610 480 640 760 710s560 70 840-60v350H0z"/>
+    <path fill="url(#gc)" d="M0 860C300 770 620 790 900 850s480 50 700-30v180H0z"/>
+  </svg>
+  <div id="home"></div>
+</main>
+
+<section id="settings" hidden aria-label="Configurações"></section>
+<div id="ctx" role="menu" hidden></div>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

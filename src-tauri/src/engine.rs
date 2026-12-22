@@ -1,0 +1,272 @@
+// Ligação com o WebView2: atalhos de teclado, endereço, voltar/avançar, ícone do
+// site, tela cheia, salvar página e extensões.
+
+#[cfg(windows)]
+mod imp {
+    use base64::Engine as _;
+    use std::result::Result; // o glob do webview2_com traz outro
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::Duration;
+    use tauri::{AppHandle, Webview};
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use webview2_com::*;
+    use windows::core::{Interface, BOOL, HSTRING, PWSTR};
+    use windows::Win32::System::Com::IStream;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+
+    fn text(f: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+        let mut p = PWSTR::null();
+        match f(&mut p) {
+            Ok(()) => take_pwstr(p),
+            Err(_) => String::new(),
+        }
+    }
+
+    /// Atalhos do navegador. Vêm do motor, então a página não consegue forjar nem bloquear.
+    pub fn attach_keys(wv: &Webview, app: AppHandle) {
+        let _ = wv.with_webview(move |pw| unsafe {
+            let mut token = 0i64;
+            let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let down = |k: i32| GetKeyState(k) < 0;
+                let (c, s, a) = (down(VK_CONTROL.0 as i32), down(VK_SHIFT.0 as i32), down(VK_MENU.0 as i32));
+                if let Some(action) = crate::shortcut(vk, c, s, a) {
+                    args.SetHandled(true)?;
+                    crate::dispatch(&app, action);
+                }
+                Ok(())
+            }));
+            let _ = pw.controller().add_AcceleratorKeyPressed(&handler, &mut token);
+        });
+    }
+
+    pub fn attach_tab(wv: &Webview, app: AppHandle, id: u32) {
+        let _ = wv.with_webview(move |pw| unsafe {
+            if let Err(e) = tab_events(&pw.controller(), app, id) {
+                eprintln!("Orla: eventos da aba {id}: {e:?}");
+            }
+        });
+    }
+
+    unsafe fn tab_events(controller: &ICoreWebView2Controller, app: AppHandle, id: u32) -> windows::core::Result<()> {
+        let core = controller.CoreWebView2()?;
+        let mut token = 0i64;
+
+        let h = app.clone();
+        core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |w, _| {
+                if let Some(w) = w {
+                    crate::on_source(&h, id, &text(|p| w.Source(p)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let h = app.clone();
+        core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |w, _| {
+                if let Some(w) = w {
+                    let (mut b, mut f) = (BOOL(0), BOOL(0));
+                    w.CanGoBack(&mut b)?;
+                    w.CanGoForward(&mut f)?;
+                    crate::on_history(&h, id, b.as_bool(), f.as_bool());
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let h = app.clone();
+        core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |w, _| {
+                if let Some(w) = w {
+                    let mut on = BOOL(0);
+                    w.ContainsFullScreenElement(&mut on)?;
+                    crate::on_fullscreen(&h, on.as_bool());
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        if let Ok(c15) = core.cast::<ICoreWebView2_15>() {
+            c15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |w, _| {
+                    let Some(w) = w.and_then(|w| w.cast::<ICoreWebView2_15>().ok()) else { return Ok(()) };
+                    let page = text(|p| w.Source(p));
+                    let h = app.clone();
+                    let done = GetFaviconCompletedHandler::create(Box::new(move |_, stream| {
+                        if let Some(png) = stream.and_then(|s| read_stream(&s)) {
+                            crate::on_favicon(&h, id, &page, png);
+                        }
+                        Ok(())
+                    }));
+                    w.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done)
+                })),
+                &mut token,
+            )?;
+        }
+        Ok(())
+    }
+
+    unsafe fn read_stream(s: &IStream) -> Option<String> {
+        let mut out = vec![];
+        let mut buf = [0u8; 16384];
+        loop {
+            let mut n = 0u32;
+            let hr = s.Read(buf.as_mut_ptr() as _, buf.len() as u32, Some(&mut n));
+            if hr.is_err() || n == 0 || out.len() > 256 * 1024 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+        }
+        (out.len() > 60).then(|| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    }
+
+    pub fn go(wv: &Webview, back: bool) {
+        let _ = wv.with_webview(move |pw| unsafe {
+            if let Ok(c) = pw.controller().CoreWebView2() {
+                let _ = if back { c.GoBack() } else { c.GoForward() };
+            }
+        });
+    }
+
+    /// Janela "Salvar como" do próprio motor (página completa, só HTML ou arquivo único).
+    pub fn save_page(wv: &Webview) {
+        let _ = wv.with_webview(|pw| unsafe {
+            if let Ok(c) = pw.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_25>()) {
+                let _ = c.ShowSaveAsUI(&ShowSaveAsUICompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        });
+    }
+
+    // ---------- Extensões ----------
+
+    pub struct Ext {
+        pub id: String,
+        pub enabled: bool,
+    }
+
+    /// Roda `f` com o perfil das abas e espera a resposta.
+    fn with_profile<T: Send + 'static>(
+        wv: &Webview,
+        f: impl FnOnce(ICoreWebView2Profile7, Sender<Result<T, String>>) -> windows::core::Result<()> + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = channel();
+        wv.with_webview(move |pw| unsafe {
+            let r = pw
+                .controller()
+                .CoreWebView2()
+                .and_then(|c| c.cast::<ICoreWebView2_13>())
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile7>())
+                .and_then(|p| f(p, tx.clone()));
+            if let Err(e) = r {
+                let _ = tx.send(Err(e.message()));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "o motor não respondeu".to_string())?
+    }
+
+    pub fn ext_list(wv: &Webview) -> Result<Vec<Ext>, String> {
+        with_profile(wv, |p, tx| unsafe {
+            p.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |_, list| {
+                let mut out = vec![];
+                if let Some(list) = list {
+                    let mut n = 0u32;
+                    list.Count(&mut n)?;
+                    for i in 0..n {
+                        let e = list.GetValueAtIndex(i)?;
+                        let mut on = BOOL(0);
+                        e.IsEnabled(&mut on)?;
+                        out.push(Ext { id: text(|p| e.Id(p)), enabled: on.as_bool() });
+                    }
+                }
+                let _ = tx.send(Ok(out));
+                Ok(())
+            })))
+        })
+    }
+
+    pub fn ext_add(wv: &Webview, dir: &std::path::Path) -> Result<(String, String), String> {
+        let dir = HSTRING::from(dir);
+        with_profile(wv, move |p, tx| unsafe {
+            p.AddBrowserExtension(
+                &dir,
+                &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, e| {
+                    let _ = tx.send(match (hr, e) {
+                        (Ok(()), Some(e)) => Ok((text(|p| e.Id(p)), text(|p| e.Name(p)))),
+                        (Err(e), _) => Err(format!("o motor recusou a extensão ({})", e.message())),
+                        _ => Err("o motor recusou a extensão".into()),
+                    });
+                    Ok(())
+                })),
+            )
+        })
+    }
+
+    /// `enabled`: Some(liga/desliga) ou None para remover.
+    pub fn ext_change(wv: &Webview, id: String, enabled: Option<bool>) -> Result<(), String> {
+        with_profile(wv, move |p, tx| unsafe {
+            p.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |_, list| {
+                if let Some(list) = list {
+                    let mut n = 0u32;
+                    list.Count(&mut n)?;
+                    for i in 0..n {
+                        let e = list.GetValueAtIndex(i)?;
+                        if text(|p| e.Id(p)) != id {
+                            continue;
+                        }
+                        let tx = tx.clone();
+                        let reply = move |hr: windows::core::Result<()>| {
+                            let _ = tx.send(hr.map_err(|e| e.message()));
+                            Ok(())
+                        };
+                        return match enabled {
+                            Some(on) => e.Enable(on, &BrowserExtensionEnableCompletedHandler::create(Box::new(reply))),
+                            None => e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(reply))),
+                        };
+                    }
+                }
+                let _ = tx.send(Err("extensão não encontrada".into()));
+                Ok(())
+            })))
+        })
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use tauri::{AppHandle, Webview};
+    pub struct Ext {
+        pub id: String,
+        pub enabled: bool,
+    }
+    const NO: &str = "ainda não disponível neste sistema";
+    pub fn attach_keys(_: &Webview, _: AppHandle) {}
+    pub fn attach_tab(_: &Webview, _: AppHandle, _: u32) {}
+    pub fn go(wv: &Webview, back: bool) {
+        let _ = wv.eval(if back { "history.back()" } else { "history.forward()" });
+    }
+    pub fn save_page(_: &Webview) {}
+    pub fn ext_list(_: &Webview) -> Result<Vec<Ext>, String> {
+        Ok(vec![])
+    }
+    pub fn ext_add(_: &Webview, _: &std::path::Path) -> Result<(String, String), String> {
+        Err(NO.into())
+    }
+    pub fn ext_change(_: &Webview, _: String, _: Option<bool>) -> Result<(), String> {
+        Err(NO.into())
+    }
+}
+
+pub use imp::*;

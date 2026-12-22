@@ -1,0 +1,70 @@
+/* Orla — tokens de design
+   Use em qualquer superfície web do projeto (site, página de nova aba, configurações). */
+
+:root {
+  /* Marca */
+  --orla-ceu: #2F6BFF;        /* Céu — cor principal, links, botões */
+  --orla-ceu-claro: #A9D0FF;  /* Céu claro — fundos de destaque, gradiente */
+  --orla-mar: #0B2A6B;        /* Mar — títulos em fundo claro, superfícies escuras */
+  --orla-mar-fundo: #05122E;  /* Mar profundo — fundo do tema escuro */
+  --orla-coral: #FF4D3D;      /* Coral — acento único: alertas de privacidade, CTA principal */
+  --orla-coral-claro: #FF8A5C;
+
+  /* Neutros */
+  --orla-tinta: #0B0B0F;
+  --orla-cinza-700: #3A3A44;
+  --orla-cinza-500: #6E6E7A;
+  --orla-cinza-200: #E4E4EA;
+  --orla-cinza-100: #F3F3F6;
+  --orla-branco: #FFFFFF;
+
+  /* Semânticas (tema claro) */
+  --orla-bg: var(--orla-branco);
+  --orla-superficie: var(--orla-cinza-100);
+  --orla-texto: var(--orla-tinta);
+  --orla-texto-suave: var(--orla-cinza-500);
+  --orla-borda: var(--orla-cinza-200);
+  --orla-acao: var(--orla-ceu);
+  --orla-acento: var(--orla-coral);
+
+  /* Gradientes */
+  --orla-grad-ceu: linear-gradient(180deg, #2F6BFF 0%, #A9D0FF 100%);
+  --orla-grad-sol: linear-gradient(180deg, #FF8A5C 0%, #FF4D3D 100%);
+  --orla-grad-mar: linear-gradient(180deg, #0B2A6B 0%, #05122E 100%);
+
+  /* Tipografia */
+  --orla-fonte-titulo: "Inter Tight", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --orla-fonte-texto: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --orla-fonte-codigo: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+
+  /* Forma */
+  --orla-raio-sm: 8px;
+  --orla-raio-md: 12px;
+  --orla-raio-lg: 20px;
+  --orla-raio-icone: 22.5%;   /* proporção do ícone do app */
+
+  /* Espaço (base 4) */
+  --orla-e1: 4px;  --orla-e2: 8px;  --orla-e3: 12px; --orla-e4: 16px;
+  --orla-e6: 24px; --orla-e8: 32px; --orla-e12: 48px; --orla-e16: 64px;
+
+  /* Movimento */
+  --orla-ease: cubic-bezier(.2, .8, .2, 1);
+  --orla-dur-rapida: 140ms;
+  --orla-dur-media: 240ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --orla-bg: var(--orla-mar-fundo);
+    --orla-superficie: #0C1D45;
+    --orla-texto: #F3F5FA;
+    --orla-texto-suave: #9AA6C2;
+    --orla-borda: #1C2E5C;
+    --orla-acao: #6E9BFF;
+    --orla-acento: var(--orla-coral-claro);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --orla-dur-rapida: 0ms; --orla-dur-media: 0ms; }
+}

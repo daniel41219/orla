@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 0 197 88" width="394" height="176" role="img" aria-label="orla">
+  <g fill="none" stroke="#0B0B0F" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="35" cy="55" r="20"/>
+    <path d="M80 35 V75 M80 56 C80 43 90 35 105 35"/>
+    <path d="M128 10 V75"/>
+    <circle cx="170" cy="55" r="20"/>
+    <path d="M190 35 V75"/>
+  </g>
+</svg>
