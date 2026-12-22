@@ -9,6 +9,12 @@
 
 O Orla é um navegador leve e de código aberto, com privacidade ligada por padrão. Ele usa o motor que já vem no sistema (WebView2 no Windows), então o instalador fica pequeno e gasta pouca memória.
 
+## Baixar
+
+**[Baixar o Orla para Windows](https://github.com/daniel41219/orla/releases/latest)** (Windows 10 ou 11, 64 bits, 4 MB). Abra o arquivo `Orla_…_x64-setup.exe` e siga os passos.
+
+O instalador ainda não tem assinatura digital paga, então o Windows pode mostrar "O Windows protegeu o seu PC". Se você baixou desta página, clique em **Mais informações** e em **Executar assim mesmo**.
+
 ## O que já funciona
 
 - Abas, aba privada, reabrir aba fechada e voltar com as abas da última vez
@@ -37,7 +43,7 @@ npm run dev
 Para gerar o instalador:
 
 ```powershell
-npm run build
+./scripts/build-windows.ps1
 ```
 
 > **Windows:** se a pasta do projeto tiver um caminho muito longo, a compilação falha com `LNK1104`. Use uma pasta curta (como `C:\dev\orla`) ou defina `$env:CARGO_TARGET_DIR = "C:\orla-build"`.
@@ -66,7 +72,7 @@ src-tauri/lists/  listas de bloqueio
 
 ## Próximos passos
 
-- Bloqueio no macOS (WKContentRuleList) e Linux (WebKitGTK)
+- Versões para Linux e macOS
 - Importar senhas a partir de um arquivo CSV exportado pelo Brave
 
 ## Licença

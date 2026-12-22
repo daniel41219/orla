@@ -44,11 +44,17 @@ pub fn store_id(input: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn agent() -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(std::time::Duration::from_secs(180))).build().into()
+}
+
 pub fn download(id: &str) -> Result<Vec<u8>, String> {
     let url = format!(
         "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=140.0.0.0&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
     );
-    let mut res = ureq::get(&url).call().map_err(|e| format!("não consegui baixar da loja: {e}"))?;
+    let mut res = agent().get(&url).call().map_err(|e| format!("não consegui baixar da loja: {e}"))?;
     let bytes = res
         .body_mut()
         .with_config()
@@ -169,6 +175,13 @@ pub fn inspect(dir: &Path, owned: bool) -> Result<Pending, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    #[ignore = "precisa de internet"]
+    fn conexao_segura() {
+        assert_eq!(agent().get("https://example.com/").call().unwrap().status(), 200);
+        assert!(agent().get("https://expired.badssl.com/").call().is_err());
+    }
 
     #[test]
     fn acha_o_codigo_no_link() {

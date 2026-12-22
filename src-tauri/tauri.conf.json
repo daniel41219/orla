@@ -18,7 +18,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "publisher": "Orla",
     "shortDescription": "Navegador leve, com privacidade ligada por padrão",
     "category": "Productivity",
@@ -31,6 +33,21 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "license": "MPL-2.0",
+    "homepage": "https://github.com/daniel41219/orla",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "PortugueseBR",
+          "English"
+        ],
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

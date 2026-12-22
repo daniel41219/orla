@@ -18,10 +18,15 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-opener = "2.7.3"
-ureq = "3.6.0"
+# native-tls: usa a conexão segura e os certificados do próprio sistema.
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
 base64 = "0.23.1"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target."cfg(windows)".dependencies]
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+
+[profile.release]
+lto = "thin"
+strip = true
