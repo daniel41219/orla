@@ -9,12 +9,19 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+macro_rules! lock {
+    ($app:expr, $t:ty) => {
+        $app.state::<$t>().inner().lock().unwrap_or_else(|e| e.into_inner())
+    };
+}
+
 mod apps;
 mod blocker;
 mod engine;
 mod extensions;
 mod library;
 mod settings;
+mod study;
 
 use extensions::{Installed, Pending};
 use library::Library;
@@ -23,7 +30,6 @@ use settings::Settings;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl, WindowEvent};
@@ -46,6 +52,10 @@ struct Tab {
     back: bool,
     forward: bool,
     zoom: f64,
+    /// Aberto no leitor de PDF do Orla.
+    pdf: bool,
+    /// Caneta ligada na página.
+    ink: bool,
     /// Já tem webview? Abas restauradas só carregam quando são abertas.
     #[serde(skip)]
     live: bool,
@@ -73,6 +83,9 @@ struct State {
     closed: Vec<String>,
     downloads: Vec<Download>,
     pending: Option<Pending>,
+    /// Menu aberto: qual e onde (canto direito, em pixels lógicos da janela).
+    menu: (String, f64, f64),
+    menu_closed: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Serialize)]
@@ -95,12 +108,6 @@ type Conf = Mutex<Settings>;
 
 /// Histórico ou sessão mudaram e ainda não foram para o disco.
 static DIRTY: AtomicBool = AtomicBool::new(false);
-
-macro_rules! lock {
-    ($app:expr, $t:ty) => {
-        $app.state::<$t>().inner().lock().unwrap_or_else(|e| e.into_inner())
-    };
-}
 
 type R<T> = Result<T, String>;
 
@@ -199,13 +206,16 @@ pub(crate) fn add_blocked(app: &AppHandle, id: u32) {
 }
 
 pub(crate) fn on_source(app: &AppHandle, id: u32, url: &str) {
-    let url = if url == "about:blank" { "" } else { url };
+    let pdf = study::original(url);
+    let is_pdf = pdf.is_some();
+    let url = pdf.as_deref().unwrap_or(if url == "about:blank" { "" } else { url });
     let saved = lock!(app, Lib).icon(url).cloned();
     update(app, id, |t| {
         if library::host(&t.url) != library::host(url) || t.icon.is_none() {
             t.icon = saved;
         }
         t.url = url.to_string();
+        t.pdf = is_pdf;
     });
     DIRTY.store(true, Ordering::Relaxed);
 }
@@ -216,7 +226,7 @@ pub(crate) fn on_history(app: &AppHandle, id: u32, back: bool, forward: bool) {
 
 pub(crate) fn on_favicon(app: &AppHandle, id: u32, page: &str, png: String) {
     let Some(t) = tab(app, id) else { return };
-    let h = library::host(page);
+    let h = if t.pdf { String::new() } else { library::host(page) };
     if !t.private && !h.is_empty() {
         let new = lock!(app, Lib).icons.insert(h, png.clone()).is_none();
         if new {
@@ -242,12 +252,7 @@ pub(crate) fn on_fullscreen(app: &AppHandle, on: bool) {
 fn on_download(app: &AppHandle, ev: DownloadEvent<'_>) -> bool {
     match ev {
         DownloadEvent::Requested { url, destination } => {
-            let dir = if cfg!(debug_assertions) && std::env::var_os("ORLA_DATA_DIR").is_some() {
-                library::data_dir(app).join("downloads")
-            } else {
-                app.path().download_dir().unwrap_or_else(|_| library::data_dir(app).join("downloads"))
-            };
-            let _ = std::fs::create_dir_all(&dir);
+            let dir = downloads_dir(app);
             let name = destination.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
             let mut s = lock!(app, Shared);
             let path = free_path(&dir, &name, |p| s.downloads.iter().any(|d| d.state == "active" && d.path == p));
@@ -268,6 +273,14 @@ fn on_download(app: &AppHandle, ev: DownloadEvent<'_>) -> bool {
     }
     let _ = app.emit_to("ui", "downloads", ());
     true
+}
+
+fn downloads_dir(app: &AppHandle) -> PathBuf {
+    let own = || library::data_dir(app).join("downloads");
+    let test = cfg!(debug_assertions) && std::env::var_os("ORLA_DATA_DIR").is_some();
+    let dir = if test { own() } else { app.path().download_dir().unwrap_or_else(|_| own()) };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// "foto.png" -> "foto (2).png" se já existir.
@@ -337,21 +350,41 @@ fn create_view(app: &AppHandle, id: u32, url: Url) -> R<()> {
         (t.live, t.loading, t.url) = (true, true, url.to_string());
         t.private
     };
+    let url = study::local(&url, private).unwrap_or(url);
     let win = app.get_window("main").ok_or("sem janela")?;
     let (h1, h2, h3, h4, h5) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
     let b = site_builder(app, &format!("tab-{id}"), url)
         .incognito(private)
-        .on_navigation(move |_| {
+        .on_navigation(move |u| {
+            // PDF do computador arrastado para a página ou aberto por link.
+            if let Some(reader) = study::local(u, private) {
+                if let Some(wv) = view(&h1, id) {
+                    tauri::async_runtime::spawn(async move { drop(wv.navigate(reader)) });
+                }
+                return false;
+            }
             update(&h1, id, |t| (t.blocked, t.loading) = (0, true));
             true
         })
         .on_page_load(move |wv, p| {
             let done = matches!(p.event(), PageLoadEvent::Finished);
             update(&h2, id, |t| t.loading = !done);
-            if done && !private && is_web(p.url()) {
-                lock!(h2, Lib).visit(p.url().as_str());
-                DIRTY.store(true, Ordering::Relaxed);
-                find_photo(&h2, wv, p.url());
+            if !done || !is_web(p.url()) {
+                return;
+            }
+            let pdf = study::original(p.url().as_str());
+            if !private {
+                let real = pdf.as_deref().unwrap_or(p.url().as_str());
+                if real.starts_with("http") {
+                    lock!(h2, Lib).visit(real);
+                    DIRTY.store(true, Ordering::Relaxed);
+                }
+            }
+            if pdf.is_none() {
+                study::on_loaded(&h2, &wv, p.url());
+                if !private {
+                    find_photo(&h2, wv, p.url());
+                }
             }
         })
         .on_document_title_changed(move |_, title| {
@@ -380,6 +413,7 @@ fn create_view(app: &AppHandle, id: u32, url: Url) -> R<()> {
         .map_err(text_err)?;
     engine::attach_keys(&wv, app.clone());
     engine::attach_tab(&wv, app.clone(), id);
+    engine::attach_pdf(&wv, app.clone());
     blocker::attach(&wv, app.clone(), id);
     layout(app);
     Ok(())
@@ -403,6 +437,8 @@ fn open_tab(app: &AppHandle, url: Option<Url>, private: bool, select: bool) -> R
             back: false,
             forward: false,
             zoom: 1.0,
+            pdf: false,
+            ink: false,
             live: false,
         };
         // Aba nova entra ao lado da atual.
@@ -442,11 +478,17 @@ fn select_tab(app: &AppHandle, id: u32) {
     DIRTY.store(true, Ordering::Relaxed);
 }
 
+/// Abre na aba atual se ela estiver vazia; senão, em outra.
+fn open_file(app: &AppHandle, u: Url) -> R<()> {
+    if active_tab(app).is_some_and(|t| t.url.is_empty()) { navigate(app, u) } else { open_tab(app, Some(u), false, true).map(drop) }
+}
+
 fn navigate(app: &AppHandle, url: Url) -> R<()> {
     let Some(t) = active_tab(app) else {
         return open_tab(app, Some(url), false, true).map(drop);
     };
     lock!(app, Shared).panel = false;
+    let url = if view(app, t.id).is_some() { study::local(&url, t.private).unwrap_or(url) } else { url };
     match view(app, t.id) {
         Some(wv) => wv.navigate(url).map_err(text_err)?,
         None => create_view(app, t.id, url)?,
@@ -500,6 +542,12 @@ fn step_tab(app: &AppHandle, delta: isize) {
 
 fn set_zoom(app: &AppHandle, f: impl Fn(f64) -> f64) {
     if let (Some(t), Some(wv)) = (active_tab(app), active_view(app)) {
+        if t.pdf {
+            // No leitor, o zoom é o do papel; "normal" ajusta à largura.
+            let d = if f(1.0) == f(2.0) { 0.0 } else { f(1.0) - 1.0 };
+            let _ = study::pdf(&wv, &format!("zoom({d})"));
+            return;
+        }
         let z = f(t.zoom).clamp(0.3, 4.0);
         let _ = wv.set_zoom(z);
         update(app, t.id, |t| t.zoom = z);
@@ -540,6 +588,8 @@ fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str>
         ('T', false) => "new-tab",
         ('T', true) => "reopen",
         ('N', true) => "new-private",
+        ('O', false) => "open-pdf",
+        ('E', true) => "ink",
         ('W', _) => "close-tab",
         ('L', false) => "address",
         ('R', _) => "reload",
@@ -571,7 +621,7 @@ pub(crate) fn dispatch(app: &AppHandle, action: &str) {
 }
 
 fn run_action(app: &AppHandle, action: &str) -> R<()> {
-    let page = || active_tab(app).filter(|t| t.url.starts_with("http")).ok_or("Abra um site primeiro.".to_string());
+    let page = || active_tab(app).filter(|t| t.url.starts_with("http") || t.pdf).ok_or("Abra um site primeiro.".to_string());
     match action {
         "new-tab" => drop(open_tab(app, None, false, true)?),
         "new-private" => drop(open_tab(app, None, true, true)?),
@@ -602,17 +652,35 @@ fn run_action(app: &AppHandle, action: &str) -> R<()> {
         "zoom-in" => set_zoom(app, |z| z + 0.1),
         "zoom-out" => set_zoom(app, |z| z - 0.1),
         "zoom-reset" => set_zoom(app, |_| 1.0),
-        "print" => {
+        "ink" => {
             page()?;
+            active_view(app).map_or(Ok(()), |w| study::toggle(app, &w))?
+        }
+        "open-pdf" => {
+            let picked = app.dialog().file().add_filter("PDF", &["pdf"]).blocking_pick_files();
+            for f in picked.into_iter().flatten() {
+                let u = Url::from_file_path(f.into_path().map_err(text_err)?).map_err(|_| "caminho inválido")?;
+                open_file(app, u)?;
+            }
+        }
+        "print" => {
+            if page()?.pdf {
+                return active_view(app).map_or(Ok(()), |w| study::pdf(&w, "print()"));
+            }
             active_view(app).map_or(Ok(()), |w| w.print()).map_err(text_err)?
         }
         "save-page" => {
-            page()?;
+            if page()?.pdf {
+                return active_view(app).map_or(Ok(()), |w| study::pdf(&w, "save()"));
+            }
             active_view(app).iter().for_each(engine::save_page);
         }
         "install-app" => install_app(app, page()?)?,
         "reading" => {
             let t = page()?;
+            if !t.url.starts_with("http") {
+                return Err("Só dá para guardar sites.".into());
+            }
             {
                 let mut l = lock!(app, Lib);
                 if l.reading.iter().any(|r| r.url == t.url) {
@@ -640,8 +708,8 @@ fn run_action(app: &AppHandle, action: &str) -> R<()> {
             open_tab(app, Url::parse("https://accounts.google.com/Logout").ok(), false, true)?;
         }
         "show-bookmarks" | "show-history" | "show-downloads" | "show-reading" | "show-extensions" | "bookmark" => {
-            if action == "bookmark" {
-                page()?;
+            if action == "bookmark" && !page()?.url.starts_with("http") {
+                return Err("Só dá para favoritar sites.".into());
             }
             set_sidebar(app, true);
             ask_ui(app, action);
@@ -740,8 +808,14 @@ fn open_app_window(app: &AppHandle, url: Url) -> R<()> {
         .map_err(text_err)?;
     let size = win.inner_size().map_err(text_err)?;
     let (w, h, d) = (win.clone(), app.clone(), app.clone());
+    let k = app.clone();
     let b = site_builder(app, &format!("app-view-{n}"), url)
         .auto_resize()
+        .on_page_load(move |wv, p| {
+            if matches!(p.event(), PageLoadEvent::Finished) && is_web(p.url()) && study::original(p.url().as_str()).is_none() {
+                study::on_loaded(&k, &wv, p.url());
+            }
+        })
         .on_document_title_changed(move |_, t| drop(w.set_title(&t)))
         .on_download(move |_, ev| on_download(&d, ev))
         .on_new_window(move |u, f| {
@@ -756,6 +830,8 @@ fn open_app_window(app: &AppHandle, url: Url) -> R<()> {
         });
     let wv = win.add_child(b, LogicalPosition::new(0.0, 0.0), size).map_err(text_err)?;
     blocker::attach(&wv, app.clone(), 0);
+    engine::attach_ink_key(&wv, app.clone());
+    engine::attach_pdf(&wv, app.clone());
     Ok(())
 }
 
@@ -776,6 +852,13 @@ fn launch(args: &[String]) -> Launch {
         if let Some(u) = web(a) {
             return Launch::Open(u);
         }
+        // Dois cliques num PDF no Windows.
+        let p = PathBuf::from(a);
+        if study::is_pdf_path(&p) && p.is_absolute() {
+            if let Ok(u) = Url::from_file_path(p) {
+                return Launch::Open(u);
+            }
+        }
     }
     Launch::Normal
 }
@@ -786,8 +869,7 @@ fn start(app: &AppHandle, args: &[String]) -> R<()> {
         l => {
             ensure_main(app)?;
             if let Launch::Open(u) = l {
-                let blank = active_tab(app).is_some_and(|t| t.url.is_empty());
-                return if blank { navigate(app, u) } else { open_tab(app, Some(u), false, true).map(drop) };
+                return open_file(app, u);
             }
             Ok(())
         }
@@ -837,6 +919,9 @@ fn ensure_main(app: &AppHandle) -> R<()> {
         }
         WindowEvent::CloseRequested { .. } => {
             save_all(&h);
+            if let Some(m) = h.get_window("menu") {
+                let _ = m.close();
+            }
             let mut s = lock!(h, Shared);
             (s.tabs, s.active, s.panel, s.sidebar, s.fullscreen) = (vec![], None, false, false, false);
         }
@@ -872,7 +957,7 @@ fn save_all(app: &AppHandle) {
         if s.tabs.is_empty() {
             return; // janela principal já fechada: a sessão foi salva antes
         }
-        let keep: Vec<&Tab> = s.tabs.iter().filter(|t| !t.private && t.url.starts_with("http")).collect();
+        let keep: Vec<&Tab> = s.tabs.iter().filter(|t| !t.private && (t.url.starts_with("http") || t.pdf || t.url.starts_with("file:"))).collect();
         Session {
             active: keep.iter().position(|t| Some(t.id) == s.active).unwrap_or(0),
             tabs: keep.iter().map(|t| (t.url.clone(), t.title.clone())).collect(),
@@ -893,10 +978,14 @@ fn main() {
         }));
     }
     app.plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(study::SCHEME, |ctx, req, res| {
+            study::serve(ctx.app_handle(), ctx.webview_label(), req, move |r| res.respond(r))
+        })
         .manage::<Shared>(Mutex::default())
         .invoke_handler(tauri::generate_handler![
             commands::ui_ready, commands::action, commands::tab_new, commands::tab_close, commands::tab_select,
-            commands::tab_move, commands::go, commands::suggest, commands::menu, commands::sidebar, commands::panel,
+            commands::tab_move, commands::go, commands::suggest, commands::menu, commands::menu_get, commands::menu_show, commands::menu_hide,
+            commands::sidebar, commands::panel,
             commands::library_get, commands::history_get, commands::history_delete, commands::history_clear,
             commands::bookmark_save, commands::bookmark_delete, commands::bookmark_move, commands::folder_add,
             commands::folder_rename, commands::folder_delete, commands::reading_delete, commands::downloads_get,
@@ -905,10 +994,10 @@ fn main() {
             commands::ext_install, commands::ext_cancel, commands::ext_toggle, commands::ext_remove,
             commands::ext_open
         ])
-        .on_menu_event(|app, e| dispatch(app, e.id().as_ref()))
         .setup(|app| {
             let h = app.handle();
             blocker::init(h);
+            study::init(h);
             let conf = library::read::<Settings>(h, "settings.json").unwrap_or_default().sanitized();
             blocker::configure(conf.block_trackers, conf.send_gpc, conf.strict_tracking);
             h.manage::<Conf>(Mutex::new(conf));
@@ -978,8 +1067,12 @@ mod commands {
 
     #[tauri::command]
     pub async fn action(webview: Webview, app: AppHandle, name: String) -> R<()> {
-        guard(&webview)?;
-        run_action(&app, &name)
+        guard(&webview).or_else(|_| guard_menu(&webview))?;
+        let r = run_action(&app, &name);
+        if let (Err(e), "menu") = (&r, webview.label()) {
+            let _ = app.emit_to("ui", "toast", e.clone()); // o menu já fechou: avisa na barra
+        }
+        r
     }
 
     #[tauri::command]
@@ -1045,50 +1138,151 @@ mod commands {
         Ok(())
     }
 
-    /// Menus nativos: aparecem por cima da página.
+    /// Abre o menu numa janelinha própria, que aparece por cima da página.
     #[tauri::command]
     pub async fn menu(webview: Webview, app: AppHandle, kind: String, x: f64, y: f64) -> R<()> {
         guard(&webview)?;
-        let win = app.get_window("main").ok_or("sem janela")?;
-        let page = active_tab(&app).is_some_and(|t| t.url.starts_with("http"));
-        let zoom = active_tab(&app).map_or(100.0, |t| (t.zoom * 100.0).round());
-        let item = |id: &str, text: &str, keys: &str, on: bool| {
-            let b = MenuItemBuilder::with_id(id, text).enabled(on);
-            if keys.is_empty() { b.build(&app) } else { b.accelerator(keys).build(&app) }
-        };
-        let build = || -> tauri::Result<_> {
-            let line = || PredefinedMenuItem::separator(&app);
-            let m = MenuBuilder::new(&app);
-            if kind == "account" {
-                return m
-                    .item(&item("google-account", "Minha conta Google", "", true)?)
-                    .item(&item("google-logout", "Sair da conta", "", true)?)
-                    .build();
+        {
+            let mut s = lock!(app, Shared);
+            // Clicar no botão com o menu aberto já o fechou: não reabrir.
+            if s.menu_closed.take().is_some_and(|t| t.elapsed().as_millis() < 250) {
+                return Ok(());
             }
-            let reopen = !lock!(app, Shared).closed.is_empty();
-            m.item(&item("new-tab", "Nova aba", "Ctrl+T", true)?)
-                .item(&item("new-private", "Nova aba privada", "Ctrl+Shift+N", true)?)
-                .item(&item("reopen", "Reabrir aba fechada", "Ctrl+Shift+T", reopen)?)
-                .item(&line()?)
-                .item(&item("bookmark", "Adicionar aos favoritos…", "Ctrl+D", page)?)
-                .item(&item("reading", "Adicionar à Lista de Leitura", "Ctrl+Shift+D", page)?)
-                .item(&line()?)
-                .item(&item("save-page", "Salvar página no PC…", "Ctrl+S", page)?)
-                .item(&item("install-app", "Instalar este site como app", "", page)?)
-                .item(&item("print", "Imprimir…", "Ctrl+P", page)?)
-                .item(&line()?)
-                .item(&item("zoom-in", "Aumentar zoom", "", page)?)
-                .item(&item("zoom-out", "Diminuir zoom", "", page)?)
-                .item(&item("zoom-reset", &format!("Zoom normal (agora {zoom}%)"), "Ctrl+0", page)?)
-                .item(&line()?)
-                .item(&item("show-history", "Histórico", "Ctrl+H", true)?)
-                .item(&item("show-downloads", "Downloads", "Ctrl+J", true)?)
-                .item(&item("show-extensions", "Extensões", "", true)?)
-                .item(&item("settings", "Configurações", "Ctrl+,", true)?)
-                .build()
+            s.menu = (kind, x, y);
+        }
+        if let Some(m) = app.get_webview("menu") {
+            return m.eval("window.go?.()").map_err(text_err);
+        }
+        let main = app.get_window("main").ok_or("sem janela")?;
+        let win = WindowBuilder::new(&app, "menu")
+            .owner(&main)
+            .map_err(text_err)?
+            .title("Menu do Orla")
+            .inner_size(MENU, 400.0)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .visible(false)
+            .build()
+            .map_err(text_err)?;
+        let h = app.clone();
+        win.on_window_event(move |e| {
+            // O aviso também vem quando o foco só passa da janelinha para o conteúdo dela.
+            if let WindowEvent::Focused(false) = e {
+                let h = h.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    if h.get_window("menu").is_some_and(|w| !engine::in_front(&w)) {
+                        hide_menu(&h);
+                    }
+                });
+            }
+        });
+        let b = WebviewBuilder::new("menu", WebviewUrl::App("menu.html".into()))
+            .data_directory(library::data_dir(&app).join("ui"))
+            .transparent(true)
+            .auto_resize()
+            .disable_drag_drop_handler();
+        win.add_child(b, LogicalPosition::new(0.0, 0.0), LogicalSize::new(MENU, 400.0)).map(drop).map_err(text_err)
+    }
+
+    /// Largura da janelinha do menu, com 16 de folga de cada lado para a sombra.
+    const MENU: f64 = 322.0;
+
+    fn hide_menu(app: &AppHandle) {
+        if let Some(w) = app.get_window("menu").filter(|w| w.is_visible().unwrap_or(false)) {
+            let _ = w.hide();
+            lock!(app, Shared).menu_closed = Some(std::time::Instant::now());
+        }
+    }
+
+    fn guard_menu(wv: &Webview) -> R<()> {
+        (wv.label() == "menu").then_some(()).ok_or("negado".into())
+    }
+
+    #[derive(Serialize)]
+    pub struct Item {
+        id: &'static str,
+        text: &'static str,
+        keys: String,
+        on: bool,
+    }
+
+    #[derive(Serialize)]
+    pub struct Menu {
+        items: Vec<Option<Item>>,
+        dark: Option<bool>,
+    }
+
+    #[tauri::command]
+    pub async fn menu_get(webview: Webview, app: AppHandle) -> R<Menu> {
+        guard_menu(&webview)?;
+        let item = |id, text, keys: &str, on| Some(Item { id, text, keys: keys.into(), on });
+        let account = lock!(app, Shared).menu.0 == "account";
+        let reopen = !lock!(app, Shared).closed.is_empty();
+        let cur = active_tab(&app);
+        let web = cur.as_ref().is_some_and(|t| t.url.starts_with("http"));
+        let pdf = cur.as_ref().is_some_and(|t| t.pdf);
+        let page = web || pdf;
+        let zoom = if pdf { "Ajustar".to_string() } else { format!("{}%", (cur.map_or(1.0, |t| t.zoom) * 100.0).round()) };
+        let items = if account {
+            vec![item("google-account", "Minha conta Google", "", true), item("google-logout", "Sair da conta", "", true)]
+        } else {
+            vec![
+                item("new-tab", "Nova aba", "Ctrl+T", true),
+                item("new-private", "Nova aba privada", "Ctrl+Shift+N", true),
+                item("reopen", "Reabrir aba fechada", "Ctrl+Shift+T", reopen),
+                None,
+                item("open-pdf", "Abrir PDF…", "Ctrl+O", true),
+                item("ink", "Escrever na página", "Ctrl+Shift+E", page),
+                None,
+                item("bookmark", "Adicionar aos favoritos…", "Ctrl+D", web),
+                item("reading", "Adicionar à Lista de Leitura", "Ctrl+Shift+D", web),
+                None,
+                item("save-page", if pdf { "Baixar com as anotações" } else { "Salvar página no PC…" }, "Ctrl+S", page),
+                item("install-app", "Instalar este site como app", "", web && !pdf),
+                item("print", "Imprimir…", "Ctrl+P", page),
+                item("zoom", "Zoom", &zoom, page),
+                None,
+                item("show-history", "Histórico", "Ctrl+H", true),
+                item("show-downloads", "Downloads", "Ctrl+J", true),
+                item("show-extensions", "Extensões", "", true),
+                item("settings", "Configurações", "Ctrl+,", true),
+            ]
         };
-        let m = build().map_err(text_err)?;
-        win.popup_menu_at(&m, LogicalPosition::new(x, y)).map_err(text_err)
+        let dark = match lock!(app, Conf).theme.as_str() {
+            "dark" => Some(true),
+            "light" => Some(false),
+            _ => None,
+        };
+        Ok(Menu { items, dark })
+    }
+
+    #[tauri::command]
+    pub async fn menu_show(webview: Webview, app: AppHandle, height: f64) -> R<()> {
+        guard_menu(&webview)?;
+        let (win, main) = (app.get_window("menu").ok_or("sem menu")?, app.get_window("main").ok_or("sem janela")?);
+        let (_, x, y) = lock!(app, Shared).menu.clone();
+        let k = main.scale_factor().map_err(text_err)?;
+        let at = main.inner_position().map_err(text_err)?.to_logical::<f64>(k);
+        win.set_size(LogicalSize::new(MENU, height.clamp(40.0, 900.0))).map_err(text_err)?;
+        win.set_position(LogicalPosition::new((at.x + x - MENU + 16.0).max(at.x - 8.0), at.y + y - 16.0)).map_err(text_err)?;
+        win.show().map_err(text_err)?;
+        win.set_focus().map_err(text_err)?;
+        webview.set_focus().map_err(text_err)
+    }
+
+    #[tauri::command]
+    pub async fn menu_hide(webview: Webview, app: AppHandle) -> R<()> {
+        guard_menu(&webview)?;
+        hide_menu(&app);
+        lock!(app, Shared).menu_closed = None;
+        if let Some(w) = app.get_window("main") {
+            let _ = w.set_focus();
+        }
+        Ok(())
     }
 
     // ---------- Favoritos, leitura e histórico ----------
@@ -1225,6 +1419,9 @@ mod commands {
         let p = d.ok_or("o arquivo ainda não está pronto")?.path;
         if !p.exists() {
             return Err("O arquivo foi movido ou apagado.".into());
+        }
+        if !folder && study::is_pdf_path(&p) {
+            return open_file(&app, Url::from_file_path(p).map_err(|_| "caminho inválido")?);
         }
         if folder { tauri_plugin_opener::reveal_item_in_dir(p) } else { tauri_plugin_opener::open_path(p, None::<&str>) }.map_err(text_err)
     }
@@ -1425,6 +1622,8 @@ mod tests {
         assert!(matches!(a("--app=https://x.com/"), Launch::App(_)));
         assert!(matches!(a("https://x.com/"), Launch::Open(_)));
         assert!(matches!(a("--app=file:///c:/x"), Launch::Normal));
+        assert!(matches!(a("C:\\Meus PDFs\\prova.PDF"), Launch::Open(_)));
+        assert!(matches!(a("C:\\x\\y.exe"), Launch::Normal));
     }
 
     #[test]

@@ -46,7 +46,7 @@ img { display: block; }
 .cap button { height: 28px; min-width: 34px; border-radius: 14px; display: flex; align-items: center; justify-content: center; }
 .cap button:hover { background: var(--hover); } .cap button:active { background: var(--press); }
 .cap button:disabled { opacity: .28; background: none; }
-#side.on { background: var(--hover); }
+#side.on, #pen.on { background: var(--hover); }
 #down.busy svg { animation: beat 1s ease-in-out infinite alternate; }
 @keyframes beat { to { opacity: .35; } }
 
@@ -163,4 +163,15 @@ h3 { font-size: 12px; font-weight: 600; color: var(--soft); padding: 14px 6px 4p
 /* Com um site aberto, a página cobre a parte de baixo: o aviso entra no lugar do endereço. */
 .web #toast { top: 9px; height: 34px; padding: 0 16px; line-height: 34px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 860px) { #addr { width: clamp(180px, 34vw, 400px); } #tools { gap: 7px; } }
+/* Ao apertar: afunda rápido e volta com uma molinha. */
+button, .tab, .it, .card { transition: background-color .14s, color .14s, box-shadow .14s, transform .3s cubic-bezier(.3, 1.7, .5, 1); }
+button:active:not(:disabled) { transition-duration: .06s; }
+.cap button:active:not(:disabled), #me:active, .a:active { transform: scale(.88); }
+#lights button:active { transform: scale(.85); filter: brightness(.85); }
+.bt:active:not(:disabled), .seg button:active { transform: scale(.95); }
+.card:active, .tab:active { transform: scale(.98); } .it:has(.go:active) { background: var(--press); transform: scale(.985); }
+.tile i { transition: transform .3s cubic-bezier(.3, 1.7, .5, 1), filter .14s; } .tile:active i { transform: scale(.92); filter: brightness(.94); transition-duration: .06s; }
+.sw:active::after { width: 25px; } .sw:checked:active::after { margin-left: -4px; }
+.sw::after { transition: transform .25s cubic-bezier(.3, 1.4, .5, 1), width .15s, margin .15s; }
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .spin { animation-duration: 2.5s; } }

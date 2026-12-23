@@ -56,8 +56,10 @@
     $("sidebar").hidden = !st.sidebar;
     $("settings").hidden = !st.panel;
     $("start").hidden = web || st.panel;
+    $("pen").hidden = !web || !(isWeb(t) || t?.pdf);
+    $("pen").classList.toggle("on", !!t?.ink);
     if (!t) { $("star").hidden = $("reload").hidden = true; $("back").disabled = $("fwd").disabled = true; return; }
-    if (!editing) $("url").value = st.panel ? "" : host(t.url) || t.url;
+    if (!editing) $("url").value = st.panel ? "" : host(t.url) || (t.pdf ? t.title : t.url);
     $("back").disabled = !t.back; $("fwd").disabled = !t.forward;
     $("reload").classList.toggle("busy", t.loading); $("reload").hidden = !web;
     const http = t.url.startsWith("http:") && !/^(localhost|127\.)/.test(host(t.url));
@@ -250,7 +252,7 @@
   $("shield").onclick = () => act("settings");
   $("down").onclick = async () => { if (st.sidebar && page === "downloads") return call("sidebar", { open: false }); await call("sidebar", { open: true }); show("downloads"); };
   $("reload").onclick = () => act($("reload").classList.contains("busy") ? "stop" : "reload");
-  const menu = (el, kind) => { const r = el.getBoundingClientRect(); call("menu", { kind, x: Math.max(8, r.left - 180), y: r.bottom + 6 }); };
+  const menu = (el, kind) => { const r = el.getBoundingClientRect(); call("menu", { kind, x: r.right + 3, y: r.bottom + 9 }); };
   $("more").onclick = () => menu($("more"), "main");
   $("me").onclick = () => (conf.photo ? menu($("me"), "account") : act("google-account"));
   $("w-close").onclick = () => win.close(); $("w-min").onclick = () => win.minimize(); $("w-max").onclick = () => win.toggleMaximize();

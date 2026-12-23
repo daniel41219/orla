@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M7 2h13l6 6v22H7z' fill='%23fff' stroke='%231d1d1f' stroke-width='2'/%3E%3Cpath d='M11 15h11M11 19h11M11 23h7' stroke='%23d70015' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="lib/pdf_viewer.css">
+<link rel="stylesheet" href="pdf.css">
+</head>
+<body>
+<header>
+  <div class="cap"><button id="b-side" title="Páginas e sumário" aria-label="Páginas e sumário"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 5v14"/></svg></button></div>
+  <div class="cap pg"><input id="page" inputmode="numeric" aria-label="Página" value="1"><span id="pages">de –</span></div>
+  <div class="grow"></div>
+  <div class="cap"><button id="z-out" title="Diminuir" aria-label="Diminuir"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button><button id="z-fit" title="Ajustar à largura">–</button><button id="z-in" title="Aumentar" aria-label="Aumentar"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></button></div>
+  <div class="cap"><button id="b-two" title="Duas páginas lado a lado" aria-label="Duas páginas"><svg viewBox="0 0 24 24"><path d="M12 5.5v13M4 5.5h16v13H4z"/></svg></button><button id="b-night" title="Modo noturno" aria-label="Modo noturno"><svg viewBox="0 0 24 24"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.500z"/></svg></button></div>
+  <div class="grow"></div>
+  <form class="cap find" id="find"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="M15 15l4.5 4.5"/></svg><input id="q" type="search" placeholder="Buscar no PDF" aria-label="Buscar no PDF"><span id="hits"></span></form>
+  <div class="cap"><button id="b-pad" title="Folha de rascunho" class="txt">Rascunho</button></div>
+  <div class="cap"><button id="b-print" title="Imprimir" aria-label="Imprimir"><svg viewBox="0 0 24 24"><path d="M7.5 9V4.500h9V9M7.5 16H5V9.500h14V16h-2.500M7.5 13.500h9v6h-9z"/></svg></button><button id="b-save" title="Baixar com as anotações" aria-label="Baixar com as anotações"><svg viewBox="0 0 24 24"><path d="M12 5v9.500M7.8 10.800L12 15l4.2-4.200M5.5 19h13"/></svg></button></div>
+</header>
+<aside id="side" hidden><nav><button id="s-thumbs" class="on">Páginas</button><button id="s-toc">Sumário</button></nav><div id="thumbs"></div><div id="toc" hidden></div></aside>
+<div id="main"><div id="box" tabindex="0"><div id="viewer" class="pdfViewer"></div></div><div id="dock"></div></div>
+<section id="pad" hidden aria-label="Folha de rascunho"><div id="pad-scroll"><div id="pad-size"></div></div><canvas id="pad-base"></canvas><canvas id="pad-live"></canvas></section>
+<div id="pop" hidden></div>
+<div id="msg" role="status" class="on">Carregando o PDF…</div>
+<div id="print"></div>
+<script src="ink.js"></script>
+<script type="module" src="pdf.js"></script>
+</body>
+</html>

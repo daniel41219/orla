@@ -47,6 +47,90 @@ mod imp {
         });
     }
 
+    /// Janelas de "site como app" só têm o atalho da caneta.
+    pub fn attach_ink_key(wv: &Webview, app: AppHandle) {
+        let me = wv.clone();
+        let _ = wv.with_webview(move |pw| unsafe {
+            let mut token = 0i64;
+            let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let down = |k: i32| GetKeyState(k) < 0;
+                let keys = (down(VK_CONTROL.0 as i32), down(VK_SHIFT.0 as i32), down(VK_MENU.0 as i32));
+                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && crate::shortcut(vk, keys.0, keys.1, keys.2) == Some("ink") {
+                    args.SetHandled(true)?;
+                    let (app, me) = (app.clone(), me.clone());
+                    std::thread::spawn(move || crate::study::toggle(&app, &me));
+                }
+                Ok(())
+            }));
+            let _ = pw.controller().add_AcceleratorKeyPressed(&handler, &mut token);
+        });
+    }
+
+    /// Avisa quando uma página inteira (não um quadro dentro dela) responde com um PDF.
+    pub fn attach_pdf(wv: &Webview, app: AppHandle) {
+        let label = wv.label().to_string();
+        let _ = wv.with_webview(move |pw| unsafe {
+            if let Err(e) = pdf_events(&pw.controller(), app, label) {
+                eprintln!("Orla: leitor de PDF: {e:?}");
+            }
+        });
+    }
+
+    unsafe fn pdf_events(controller: &ICoreWebView2Controller, app: AppHandle, label: String) -> windows::core::Result<()> {
+        let core = controller.CoreWebView2()?.cast::<ICoreWebView2_2>()?;
+        let mut token = 0i64;
+        let going = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let g = going.clone();
+        core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(a) = args {
+                    *g.borrow_mut() = text(|p| a.Uri(p));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.add_WebResourceResponseReceived(
+            &WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let req = args.Request()?;
+                let url = text(|p| req.Uri(p));
+                let bare = |u: &str| u.split('#').next().unwrap_or("").to_string();
+                if !url.starts_with("http") || bare(&url) != bare(&going.borrow()) || text(|p| req.Method(p)) != "GET" {
+                    return Ok(());
+                }
+                let res = args.Response()?;
+                let mut code = 0i32;
+                res.StatusCode(&mut code)?;
+                let heads = res.Headers()?;
+                let head = |n: &str| text(|p| heads.GetHeader(&HSTRING::from(n), p));
+                if code != 200 || !head("Content-Type").to_ascii_lowercase().starts_with("application/pdf") {
+                    return Ok(());
+                }
+                let disposition = head("Content-Disposition");
+                if disposition.trim_start().to_ascii_lowercase().starts_with("attachment") {
+                    return Ok(()); // o site pediu download
+                }
+                going.borrow_mut().clear(); // uma vez por navegação
+                let sent = req.Headers()?;
+                let headers = ["Cookie", "Authorization", "User-Agent", "Referer", "Accept-Language"]
+                    .into_iter()
+                    .map(|n| (n, text(|p| sent.GetHeader(&HSTRING::from(n), p))))
+                    .filter(|(_, v)| !v.is_empty())
+                    .collect();
+                crate::study::on_pdf(&app, &label, crate::study::Fetch { url, headers, disposition });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        Ok(())
+    }
+
     pub fn attach_tab(wv: &Webview, app: AppHandle, id: u32) {
         let _ = wv.with_webview(move |pw| unsafe {
             if let Err(e) = tab_events(&pw.controller(), app, id) {
@@ -129,6 +213,11 @@ mod imp {
             out.extend_from_slice(&buf[..n as usize]);
         }
         (out.len() > 60).then(|| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    }
+
+    /// Esta é a janela com que a pessoa está mexendo?
+    pub fn in_front(w: &tauri::Window) -> bool {
+        w.hwnd().is_ok_and(|h| h.0 == unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0)
     }
 
     pub fn go(wv: &Webview, back: bool) {
@@ -254,6 +343,11 @@ mod imp {
     const NO: &str = "ainda não disponível neste sistema";
     pub fn attach_keys(_: &Webview, _: AppHandle) {}
     pub fn attach_tab(_: &Webview, _: AppHandle, _: u32) {}
+    pub fn in_front(w: &tauri::Window) -> bool {
+        w.is_focused().unwrap_or(false)
+    }
+    pub fn attach_ink_key(_: &Webview, _: AppHandle) {}
+    pub fn attach_pdf(_: &Webview, _: AppHandle) {}
     pub fn go(wv: &Webview, back: bool) {
         let _ = wv.eval(if back { "history.back()" } else { "history.forward()" });
     }

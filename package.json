@@ -1,7 +1,7 @@
 {
   "name": "orla",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Orla: navegador leve, de código aberto, com privacidade ligada por padrão",
   "license": "MPL-2.0",
   "scripts": {
@@ -10,6 +10,8 @@
     "icons": "tauri icon brand/logo/orla-icon.svg -o src-tauri/icons"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438"
   }
 }
