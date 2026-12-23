@@ -1,0 +1,32 @@
+# Ao enviar uma marca de versão (ex.: v0.2.1), monta o instalador do Windows e publica em Releases.
+name: Publicar
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update; rustup default stable
+      - run: npm ci
+      - name: Testes
+        run: cargo test --release
+        working-directory: src-tauri
+      - name: Instalador
+        run: ./scripts/build-windows.ps1
+      - name: Publicar
+        run: |
+          $f = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe
+          if ($f.Name -notlike "*_$($env:TAG.TrimStart('v'))_*") { throw "A marca $env:TAG nao bate com $($f.Name)" }
+          git fetch --force origin "refs/tags/$($env:TAG):refs/tags/$($env:TAG)"
+          $notes = (git tag --list $env:TAG --format="%(contents)") -join "`n"
+          $notes += "`n`nSHA-256: ``$((Get-FileHash $f).Hash.ToLower())``"
+          [IO.File]::WriteAllText("$PWD/notas.md", $notes)
+          gh release create $env:TAG $f.FullName --title "Orla $($env:TAG.TrimStart('v'))" --notes-file notas.md --verify-tag
