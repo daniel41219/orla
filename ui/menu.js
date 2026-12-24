@@ -15,11 +15,13 @@
     settings: "M4 7.5h8.5M17.5 7.5H20M15 5v5M4 16.5h2.5M11.5 16.5H20M9 14v5",
     "google-account": "M12 12a3.8 3.8 0 1 0 0-7.6 3.8 3.8 0 0 0 0 7.6M5 20c.6-3.7 3.3-5.5 7-5.5s6.4 1.8 7 5.5", "google-logout": "M10 5H5v14h5M14 8l4 4-4 4M9.5 12H18",
   };
-  const svg = (id) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${I[id] ?? ""}"/></svg>`;
+  const KEY = "M4 15.500a3.7 3.7 0 1 0 7.400 0 3.7 3.7 0 1 0-7.400 0M10.400 12.900L18.500 4.800M15.400 7.900l2.600 2.600M18.500 4.800l1.500 1.500";
+  const svg = (id) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${I[id] ?? (id.startsWith("login-") ? KEY : "")}"/></svg>`;
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const draw = ({ items }) => {
     m.innerHTML = items.map((i) => i === null ? "<hr>" : i.id === "zoom"
       ? `<div class="z"${i.on ? "" : " data-off"}>${svg("zoom")}<b>Zoom</b><span><button data-z="zoom-out" aria-label="Diminuir">−</button><button data-z="zoom-reset" title="Voltar ao normal">${i.keys}</button><button data-z="zoom-in" aria-label="Aumentar">+</button></span></div>`
-      : `<button class="i" role="menuitem" data-id="${i.id}"${i.on ? "" : " disabled"}>${svg(i.id)}<b>${i.text}</b><small>${i.keys}</small></button>`).join("");
+      : `<button class="i" role="menuitem" data-id="${i.id}"${i.on ? "" : " disabled"}>${svg(i.id)}<b>${esc(i.text)}</b><small>${esc(i.keys)}</small></button>`).join("");
   };
   const hide = () => invoke("menu_hide");
   /** O Orla chama ao abrir. Só mostra depois de desenhar, para não piscar. */

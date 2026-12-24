@@ -1,7 +1,7 @@
 {
   "name": "orla",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.3.1",
   "description": "Orla: navegador leve, de código aberto, com privacidade ligada por padrão",
   "license": "MPL-2.0",
   "scripts": {

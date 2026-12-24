@@ -27,7 +27,9 @@ O instalador ainda não tem assinatura digital paga, então o Windows pode mostr
 - Botão da conta Google: o login é feito na página do próprio Google, e o Orla guarda só o endereço da foto
 - Bloqueio de rastreadores e anúncios com o [adblock-rust](https://github.com/brave/adblock-rust), prevenção de rastreamento do WebView2 e sinal Global Privacy Control
 - SmartScreen da Microsoft ligado contra sites falsos e downloads perigosos
-- Importação de favoritos, histórico e ícones do Brave (senhas não são lidas)
+- Importação de favoritos, histórico e ícones do Brave
+- Senhas: importa o arquivo CSV do Brave, Chrome ou Edge e guarda tudo cifrado pela conta do Windows. Uma chave aparece na barra nos sites com senha, e elas só são preenchidas quando você pede. O WebView2 oferece guardar as senhas novas
+- Pode ser o navegador padrão do Windows (Configurações > Geral)
 - Tema claro e escuro, e fundo da página inicial com foto
 - As páginas abertas nas abas não têm acesso a nenhum comando do app
 
@@ -66,6 +68,7 @@ src-tauri/src/
   main.rs         janela, abas e navegação
   blocker.rs      bloqueador de rastreadores (WebView2)
   library.rs      favoritos, histórico e importação do Brave
+  passwords.rs    senhas importadas: cofre, importação e preenchimento
   engine.rs       ligação com o WebView2 (atalhos, ícones, tela cheia)
   extensions.rs   baixar e conferir extensões
   study.rs        leitor de PDF, anotações e caneta nos sites
@@ -77,7 +80,6 @@ src-tauri/lists/  listas de bloqueio
 ## Próximos passos
 
 - Versões para Linux e macOS
-- Importar senhas a partir de um arquivo CSV exportado pelo Brave
 
 ## Licença
 

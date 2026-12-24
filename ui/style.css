@@ -149,6 +149,7 @@ h3 { font-size: 12px; font-weight: 600; color: var(--soft); padding: 14px 6px 4p
 .sheet h2 { font-size: 13px; font-weight: 600; color: var(--soft); margin: 24px 14px 7px; }
 .group { background: var(--card); border-radius: 14px; box-shadow: var(--shadow); }
 .row { min-height: 48px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 14px; }
+.keys { max-height: 320px; overflow: auto; padding: 6px 10px; border-top: 1px solid var(--line); } .keys .it { padding: 6px 4px; } .keys + .row { border-top: 1px solid var(--line); }
 .row + .row { border-top: 1px solid var(--line); } .row .in-t, .row select { width: auto; } .row .in-t { flex: 0 1 280px; }
 .seg { display: flex; background: var(--field); border-radius: 10px; padding: 2px; }
 .seg button { height: 28px; padding: 0 13px; border-radius: 8px; font-size: 13px; color: var(--soft); } .seg [aria-checked="true"] { background: var(--cap); color: var(--ink); box-shadow: var(--shadow); }

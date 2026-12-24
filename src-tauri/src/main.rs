@@ -20,6 +20,7 @@ mod blocker;
 mod engine;
 mod extensions;
 mod library;
+mod passwords;
 mod settings;
 mod study;
 
@@ -56,6 +57,8 @@ struct Tab {
     pdf: bool,
     /// Caneta ligada na página.
     ink: bool,
+    /// Contas com senha importada para este site.
+    logins: usize,
     /// Já tem webview? Abas restauradas só carregam quando são abertas.
     #[serde(skip)]
     live: bool,
@@ -210,12 +213,14 @@ pub(crate) fn on_source(app: &AppHandle, id: u32, url: &str) {
     let is_pdf = pdf.is_some();
     let url = pdf.as_deref().unwrap_or(if url == "about:blank" { "" } else { url });
     let saved = lock!(app, Lib).icon(url).cloned();
+    let logins = if is_pdf { 0 } else { passwords::for_page(url).len() };
     update(app, id, |t| {
         if library::host(&t.url) != library::host(url) || t.icon.is_none() {
             t.icon = saved;
         }
         t.url = url.to_string();
         t.pdf = is_pdf;
+        t.logins = logins;
     });
     DIRTY.store(true, Ordering::Relaxed);
 }
@@ -340,7 +345,8 @@ fn site_builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri:
 }
 
 /// Cria a webview de uma aba. Não chame direto na thread principal depois de iniciado.
-fn create_view(app: &AppHandle, id: u32, url: Url) -> R<()> {
+/// `env`: a aba foi pedida por uma página e nasce em branco; é o motor que a leva ao endereço.
+fn create_view(app: &AppHandle, id: u32, url: Url, env: Option<engine::Env>) -> R<()> {
     let private = {
         let mut s = lock!(app, Shared);
         let Some(t) = s.tabs.iter_mut().find(|t| t.id == id) else { return Ok(()) };
@@ -350,9 +356,9 @@ fn create_view(app: &AppHandle, id: u32, url: Url) -> R<()> {
         (t.live, t.loading, t.url) = (true, true, url.to_string());
         t.private
     };
-    let url = study::local(&url, private).unwrap_or(url);
+    let url = if env.is_some() { Url::parse("about:blank").unwrap() } else { study::local(&url, private).unwrap_or(url) };
     let win = app.get_window("main").ok_or("sem janela")?;
-    let (h1, h2, h3, h4, h5) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
+    let (h1, h2, h3, h5) = (app.clone(), app.clone(), app.clone(), app.clone());
     let b = site_builder(app, &format!("tab-{id}"), url)
         .incognito(private)
         .on_navigation(move |u| {
@@ -396,27 +402,38 @@ fn create_view(app: &AppHandle, id: u32, url: Url) -> R<()> {
             update(&h3, id, |t| t.title = title);
         })
         .on_download(move |_, ev| on_download(&h5, ev))
-        .on_new_window(move |u, features| {
+        .on_new_window(move |_, features| {
             // Janelinhas com tamanho (como a de "Entrar com o Google") precisam continuar ligadas à página.
-            if features.size().is_some() {
-                return NewWindowResponse::Allow;
-            }
-            let h = h4.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = open_tab(&h, Some(u), private, true);
-            });
-            NewWindowResponse::Deny
+            // As outras viram abas em `engine::attach_popups`.
+            if features.size().is_some() { NewWindowResponse::Allow } else { NewWindowResponse::Deny }
         });
+    let b = match env {
+        Some(env) => engine::with_env(b, env),
+        None => b,
+    };
     // Nasce no lugar certo: `layout` acerta o tamanho logo em seguida.
     let wv = win
         .add_child(b, LogicalPosition::new(0.0, TOOLBAR + TABS), LogicalSize::new(800.0, 600.0))
         .map_err(text_err)?;
     engine::attach_keys(&wv, app.clone());
     engine::attach_tab(&wv, app.clone(), id);
+    if !private {
+        engine::offer_passwords(&wv);
+    }
     engine::attach_pdf(&wv, app.clone());
+    engine::attach_popups(&wv, app.clone(), private);
     blocker::attach(&wv, app.clone(), id);
     layout(app);
     Ok(())
+}
+
+/// Aba que uma página pediu. Ainda em branco: quem chama entrega a aba ao motor.
+fn open_popup(app: &AppHandle, url: &str, private: bool, env: engine::Env) -> R<u32> {
+    let blank = Url::parse("about:blank").unwrap();
+    let u = Url::parse(url).unwrap_or(blank);
+    let id = open_tab(app, Some(u.clone()), private, false)?;
+    create_view(app, id, u, Some(env))?;
+    Ok(id)
 }
 
 fn open_tab(app: &AppHandle, url: Option<Url>, private: bool, select: bool) -> R<u32> {
@@ -439,6 +456,7 @@ fn open_tab(app: &AppHandle, url: Option<Url>, private: bool, select: bool) -> R
             zoom: 1.0,
             pdf: false,
             ink: false,
+            logins: 0,
             live: false,
         };
         // Aba nova entra ao lado da atual.
@@ -464,7 +482,7 @@ fn select_tab(app: &AppHandle, id: u32) {
     };
     if !t.live {
         if let Ok(u) = Url::parse(&t.url) {
-            if let Err(e) = create_view(app, id, u) {
+            if let Err(e) = create_view(app, id, u, None) {
                 eprintln!("Orla: não consegui abrir a aba: {e}");
             }
         }
@@ -491,7 +509,7 @@ fn navigate(app: &AppHandle, url: Url) -> R<()> {
     let url = if view(app, t.id).is_some() { study::local(&url, t.private).unwrap_or(url) } else { url };
     match view(app, t.id) {
         Some(wv) => wv.navigate(url).map_err(text_err)?,
-        None => create_view(app, t.id, url)?,
+        None => create_view(app, t.id, url, None)?,
     }
     layout(app);
     emit(app);
@@ -715,6 +733,9 @@ fn run_action(app: &AppHandle, action: &str) -> R<()> {
             ask_ui(app, action);
         }
         _ => {
+            if let Some(i) = action.strip_prefix("login-").and_then(|n| n.parse().ok()) {
+                return active_view(app).map_or(Ok(()), |w| passwords::fill(app, &w, i));
+            }
             if let Some(i) = action.strip_prefix("tab-").and_then(|n| n.parse::<usize>().ok()) {
                 let id = lock!(app, Shared).tabs.get(i - 1).map(|t| t.id);
                 id.into_iter().for_each(|i| select_tab(app, i));
@@ -807,7 +828,7 @@ fn open_app_window(app: &AppHandle, url: Url) -> R<()> {
         .build()
         .map_err(text_err)?;
     let size = win.inner_size().map_err(text_err)?;
-    let (w, h, d) = (win.clone(), app.clone(), app.clone());
+    let (w, d) = (win.clone(), app.clone());
     let k = app.clone();
     let b = site_builder(app, &format!("app-view-{n}"), url)
         .auto_resize()
@@ -818,19 +839,11 @@ fn open_app_window(app: &AppHandle, url: Url) -> R<()> {
         })
         .on_document_title_changed(move |_, t| drop(w.set_title(&t)))
         .on_download(move |_, ev| on_download(&d, ev))
-        .on_new_window(move |u, f| {
-            if f.size().is_some() {
-                return NewWindowResponse::Allow;
-            }
-            let h = h.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = ensure_main(&h).and_then(|_| open_tab(&h, Some(u), false, true));
-            });
-            NewWindowResponse::Deny
-        });
+        .on_new_window(|_, f| if f.size().is_some() { NewWindowResponse::Allow } else { NewWindowResponse::Deny });
     let wv = win.add_child(b, LogicalPosition::new(0.0, 0.0), size).map_err(text_err)?;
     blocker::attach(&wv, app.clone(), 0);
     engine::attach_ink_key(&wv, app.clone());
+    engine::attach_popups(&wv, app.clone(), false);
     engine::attach_pdf(&wv, app.clone());
     Ok(())
 }
@@ -852,9 +865,10 @@ fn launch(args: &[String]) -> Launch {
         if let Some(u) = web(a) {
             return Launch::Open(u);
         }
-        // Dois cliques num PDF no Windows.
+        // Dois cliques num PDF ou numa página salva.
         let p = PathBuf::from(a);
-        if study::is_pdf_path(&p) && p.is_absolute() {
+        let page = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+        if (page || study::is_pdf_path(&p)) && p.is_absolute() {
             if let Ok(u) = Url::from_file_path(p) {
                 return Launch::Open(u);
             }
@@ -867,7 +881,7 @@ fn start(app: &AppHandle, args: &[String]) -> R<()> {
     match launch(args) {
         Launch::App(u) => open_app_window(app, u),
         l => {
-            ensure_main(app)?;
+            ensure_main(app, true)?;
             if let Launch::Open(u) = l {
                 return open_file(app, u);
             }
@@ -876,8 +890,11 @@ fn start(app: &AppHandle, args: &[String]) -> R<()> {
     }
 }
 
-fn ensure_main(app: &AppHandle) -> R<()> {
+fn ensure_main(app: &AppHandle, front: bool) -> R<()> {
     if let Some(w) = app.get_window("main") {
+        if !front {
+            return Ok(());
+        }
         let _ = w.unminimize();
         let _ = w.set_focus();
         return Ok(());
@@ -992,12 +1009,14 @@ fn main() {
             commands::download_open, commands::downloads_clear, commands::settings_set, commands::import_brave,
             commands::clear_sites, commands::pick_photo, commands::ext_list, commands::ext_store, commands::ext_folder,
             commands::ext_install, commands::ext_cancel, commands::ext_toggle, commands::ext_remove,
-            commands::ext_open
+            commands::ext_open, commands::pass_list, commands::pass_import, commands::pass_delete, commands::pass_copy,
+            commands::pass_forget_file, commands::default_get, commands::default_set
         ])
         .setup(|app| {
             let h = app.handle();
             blocker::init(h);
             study::init(h);
+            passwords::init(h);
             let conf = library::read::<Settings>(h, "settings.json").unwrap_or_default().sanitized();
             blocker::configure(conf.block_trackers, conf.send_gpc, conf.strict_tracking);
             h.manage::<Conf>(Mutex::new(conf));
@@ -1204,8 +1223,8 @@ mod commands {
 
     #[derive(Serialize)]
     pub struct Item {
-        id: &'static str,
-        text: &'static str,
+        id: String,
+        text: String,
         keys: String,
         on: bool,
     }
@@ -1219,15 +1238,25 @@ mod commands {
     #[tauri::command]
     pub async fn menu_get(webview: Webview, app: AppHandle) -> R<Menu> {
         guard_menu(&webview)?;
-        let item = |id, text, keys: &str, on| Some(Item { id, text, keys: keys.into(), on });
-        let account = lock!(app, Shared).menu.0 == "account";
+        let item = |id: &str, text: &str, keys: &str, on| Some(Item { id: id.into(), text: text.into(), keys: keys.into(), on });
+        let kind = lock!(app, Shared).menu.0.clone();
         let reopen = !lock!(app, Shared).closed.is_empty();
         let cur = active_tab(&app);
         let web = cur.as_ref().is_some_and(|t| t.url.starts_with("http"));
         let pdf = cur.as_ref().is_some_and(|t| t.pdf);
         let page = web || pdf;
-        let zoom = if pdf { "Ajustar".to_string() } else { format!("{}%", (cur.map_or(1.0, |t| t.zoom) * 100.0).round()) };
-        let items = if account {
+        let zoom = if pdf { "Ajustar".to_string() } else { format!("{}%", (cur.as_ref().map_or(1.0, |t| t.zoom) * 100.0).round()) };
+        let items = if kind == "logins" {
+            let url = cur.map(|t| t.url).unwrap_or_default();
+            passwords::for_page(&url)
+                .iter()
+                .map(|e| {
+                    let site = library::host(&e.site);
+                    let other = if site == library::host(&url) { "" } else { site.as_str() };
+                    item(&format!("login-{}", e.id), if e.user.is_empty() { "Só a senha" } else { &e.user }, other, true)
+                })
+                .collect()
+        } else if kind == "account" {
             vec![item("google-account", "Minha conta Google", "", true), item("google-logout", "Sair da conta", "", true)]
         } else {
             vec![
@@ -1446,6 +1475,19 @@ mod commands {
     }
 
     #[tauri::command]
+    pub async fn default_get(webview: Webview) -> R<bool> {
+        guard(&webview)?;
+        Ok(engine::is_default())
+    }
+
+    /// O Windows só deixa a própria pessoa trocar o navegador padrão: abre a tela dele já no Orla.
+    #[tauri::command]
+    pub async fn default_set(webview: Webview) -> R<()> {
+        guard(&webview)?;
+        tauri_plugin_opener::open_url("ms-settings:defaultapps?registeredAppUser=Orla", None::<&str>).map_err(text_err)
+    }
+
+    #[tauri::command]
     pub async fn import_brave(webview: Webview, app: AppHandle) -> R<()> {
         edit(&webview, &app, library::import_brave)
     }
@@ -1480,6 +1522,63 @@ mod commands {
         save_conf(&app, |c| c.background = "photo".into())?;
         library_changed(&app)?;
         Ok(true)
+    }
+
+    // ---------- Senhas ----------
+
+    fn logins_changed(app: &AppHandle) {
+        for t in lock!(app, Shared).tabs.iter_mut() {
+            t.logins = if t.pdf { 0 } else { passwords::for_page(&t.url).len() };
+        }
+        emit(app);
+    }
+
+    #[tauri::command]
+    pub async fn pass_list(webview: Webview) -> R<Vec<passwords::Entry>> {
+        guard(&webview)?;
+        Ok(passwords::list())
+    }
+
+    #[tauri::command]
+    pub async fn pass_import(webview: Webview, app: AppHandle) -> R<Option<passwords::Imported>> {
+        guard(&webview)?;
+        let mut d = app.dialog().file().set_title("Escolha o arquivo de senhas").add_filter("Senhas (CSV)", &["csv"]);
+        if let Ok(desk) = app.path().desktop_dir() {
+            d = d.set_directory(desk);
+        }
+        // Só em testes: sem janela de escolha.
+        let test = std::env::var_os("ORLA_TEST_CSV").filter(|_| cfg!(debug_assertions));
+        let file = match test {
+            Some(f) => f.into(),
+            None => match d.blocking_pick_file() {
+                Some(f) => f.into_path().map_err(text_err)?,
+                None => return Ok(None),
+            },
+        };
+        let r = passwords::import(&app, file)?;
+        logins_changed(&app);
+        Ok(Some(r))
+    }
+
+    #[tauri::command]
+    pub async fn pass_delete(webview: Webview, app: AppHandle, id: Option<u32>) -> R<()> {
+        guard(&webview)?;
+        passwords::delete(&app, id)?;
+        logins_changed(&app);
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn pass_copy(webview: Webview, app: AppHandle, id: u32) -> R<()> {
+        guard(&webview)?;
+        passwords::copy(&app, id)
+    }
+
+    /// Apaga o arquivo CSV que acabou de ser importado.
+    #[tauri::command]
+    pub async fn pass_forget_file(webview: Webview) -> R<()> {
+        guard(&webview)?;
+        passwords::delete_source()
     }
 
     // ---------- Extensões ----------
@@ -1623,6 +1722,7 @@ mod tests {
         assert!(matches!(a("https://x.com/"), Launch::Open(_)));
         assert!(matches!(a("--app=file:///c:/x"), Launch::Normal));
         assert!(matches!(a("C:\\Meus PDFs\\prova.PDF"), Launch::Open(_)));
+        assert!(matches!(a("C:\\x\\salva.html"), Launch::Open(_)));
         assert!(matches!(a("C:\\x\\y.exe"), Launch::Normal));
     }
 

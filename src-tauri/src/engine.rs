@@ -131,6 +131,83 @@ mod imp {
         Ok(())
     }
 
+    pub type Env = ICoreWebView2Environment;
+
+    /// Aba aberta por uma página: as duas precisam usar o mesmo ambiente do motor.
+    pub fn with_env(b: tauri::webview::WebviewBuilder<tauri::Wry>, env: Env) -> tauri::webview::WebviewBuilder<tauri::Wry> {
+        b.with_environment(env)
+    }
+
+    /// Objetos do motor só podem ser usados na thread principal; isto os leva até lá de volta.
+    struct Main<T>(T);
+    unsafe impl<T> Send for Main<T> {}
+    impl<T> Main<T> {
+        fn get(self) -> T {
+            self.0
+        }
+    }
+
+    /// `window.open` sem tamanho e links para outra aba. A aba nova fica ligada à página que pediu:
+    /// Gmail, Drive e outros escrevem nela, esperam por ela ou avisam que foi bloqueada se não vier nada.
+    /// Janelinhas com tamanho continuam com o motor (veja `on_new_window`).
+    pub fn attach_popups(wv: &Webview, app: AppHandle, private: bool) {
+        let _ = wv.with_webview(move |pw| unsafe {
+            let (env, mut token) = (pw.environment(), 0i64);
+            let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut sized = BOOL(0);
+                args.WindowFeatures()?.HasSize(&mut sized)?;
+                if sized.as_bool() {
+                    return Ok(());
+                }
+                let url = text(|p| args.Uri(p));
+                args.SetHandled(true)?;
+                let pack = Main((args.GetDeferral()?, args, env.clone()));
+                let app = app.clone();
+                // Fora deste aviso: criar uma aba aqui dentro travaria o motor.
+                std::thread::spawn(move || {
+                    let ready = crate::ensure_main(&app, false);
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let (deferral, args, env) = pack.get();
+                        let made = ready.and_then(|_| crate::open_popup(&h, &url, private, env));
+                        let Ok(id) = made else {
+                            let _ = deferral.Complete();
+                            return;
+                        };
+                        let Some(tab) = crate::view(&h, id) else {
+                            let _ = deferral.Complete();
+                            return;
+                        };
+                        let pack = Main((deferral, args));
+                        let _ = tab.with_webview(move |pw| {
+                            let (deferral, args) = pack.get();
+                            if let Ok(core) = pw.controller().CoreWebView2() {
+                                let _ = args.SetNewWindow(&core);
+                            }
+                            let _ = deferral.Complete();
+                        });
+                        std::thread::spawn(move || crate::select_tab(&h, id));
+                    });
+                });
+                Ok(())
+            }));
+            if let Err(e) = pw.controller().CoreWebView2().and_then(|c| c.add_NewWindowRequested(&handler, &mut token)) {
+                eprintln!("Orla: janelas novas: {e:?}");
+            }
+        });
+    }
+
+    /// O motor oferece guardar as senhas novas que a pessoa digita, cifradas no perfil do Orla.
+    pub fn offer_passwords(wv: &Webview) {
+        let _ = wv.with_webview(|pw| unsafe {
+            let s = pw.controller().CoreWebView2().and_then(|c| c.Settings()).and_then(|s| s.cast::<ICoreWebView2Settings4>());
+            if let Err(e) = s.and_then(|s| s.SetIsPasswordAutosaveEnabled(true)) {
+                eprintln!("Orla: guardar senhas: {e:?}");
+            }
+        });
+    }
+
     pub fn attach_tab(wv: &Webview, app: AppHandle, id: u32) {
         let _ = wv.with_webview(move |pw| unsafe {
             if let Err(e) = tab_events(&pw.controller(), app, id) {
@@ -181,6 +258,17 @@ mod imp {
             &mut token,
         )?;
 
+        // A página pediu para se fechar (fim de um login, por exemplo).
+        let h = app.clone();
+        core.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let h = h.clone();
+                std::thread::spawn(move || crate::close_tab(&h, id));
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         if let Ok(c15) = core.cast::<ICoreWebView2_15>() {
             c15.add_FaviconChanged(
                 &FaviconChangedEventHandler::create(Box::new(move |w, _| {
@@ -213,6 +301,22 @@ mod imp {
             out.extend_from_slice(&buf[..n as usize]);
         }
         (out.len() > 60).then(|| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    }
+
+    /// O Windows abre os links com o Orla?
+    pub fn is_default() -> bool {
+        use windows::Win32::System::Com::*;
+        use windows::Win32::UI::Shell::*;
+        unsafe {
+            let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let id = CoCreateInstance::<_, IApplicationAssociationRegistration>(&ApplicationAssociationRegistration, None, CLSCTX_INPROC_SERVER)
+                .and_then(|r| r.QueryCurrentDefault(windows::core::w!("https"), AT_URLPROTOCOL, AL_EFFECTIVE))
+                .map(take_pwstr);
+            if started {
+                CoUninitialize();
+            }
+            id.is_ok_and(|i| i == "Orla.HTML")
+        }
     }
 
     /// Esta é a janela com que a pessoa está mexendo?
@@ -343,6 +447,15 @@ mod imp {
     const NO: &str = "ainda não disponível neste sistema";
     pub fn attach_keys(_: &Webview, _: AppHandle) {}
     pub fn attach_tab(_: &Webview, _: AppHandle, _: u32) {}
+    pub fn offer_passwords(_: &Webview) {}
+    pub type Env = ();
+    pub fn is_default() -> bool {
+        false
+    }
+    pub fn with_env(b: tauri::webview::WebviewBuilder<tauri::Wry>, _: Env) -> tauri::webview::WebviewBuilder<tauri::Wry> {
+        b
+    }
+    pub fn attach_popups(_: &Webview, _: AppHandle, _: bool) {}
     pub fn in_front(w: &tauri::Window) -> bool {
         w.is_focused().unwrap_or(false)
     }

@@ -26,6 +26,7 @@
   let version = "", page = "bookmarks", form = null, folderOpen = null, busy = "", editing = false;
   let hist = { items: [], icons: {} }, query = "", downs = [], exts = null, pending = null;
   const opened = new Set();
+  let keys = [], keysOpen = false, imported = null, isDefault = false;
 
   const active = () => st.tabs.find((t) => t.id === st.active);
   const isWeb = (t) => !!t && /^https?:/.test(t.url);
@@ -58,6 +59,7 @@
     $("start").hidden = web || st.panel;
     $("pen").hidden = !web || !(isWeb(t) || t?.pdf);
     $("pen").classList.toggle("on", !!t?.ink);
+    $("key").hidden = !web || !t?.logins;
     if (!t) { $("star").hidden = $("reload").hidden = true; $("back").disabled = $("fwd").disabled = true; return; }
     if (!editing) $("url").value = st.panel ? "" : host(t.url) || (t.pdf ? t.title : t.url);
     $("back").disabled = !t.back; $("fwd").disabled = !t.forward;
@@ -102,6 +104,7 @@
   // ---------- Barra lateral ----------
   const head = (title, buttons = "") => `<div class="lh"><h2>${title}</h2><div>${buttons}</div></div>`;
   const bt = (id, label, cls = "") => `<button class="bt ${cls}" data-b="${id}"${busy === id ? " disabled" : ""}>${label}</button>`;
+  const bt2 = (k, id, label) => `<button class="bt" data-${k}="${id}">${label}</button>`;
   const a = (data, label, d) => `<button class="a" ${data} aria-label="${label}" title="${label}">${svg(d)}</button>`;
 
   function renderSide() {
@@ -161,11 +164,15 @@
     const seg = (k, opts) => `<div class="seg" role="radiogroup">${opts.map(([v, l]) => `<button role="radio" data-seg="${k}" data-v="${v}" aria-checked="${conf[k] === v}">${l}</button>`).join("")}</div>`;
     const opt = [["google", "Google"], ["duckduckgo", "DuckDuckGo"], ["brave", "Brave Search"], ["bing", "Bing"], ["startpage", "Startpage"]].map(([v, l]) => `<option value="${v}"${conf.search === v ? " selected" : ""}>${l}</option>`).join("");
     put($("settings"), `<div class="sheet"><h1>Configurações ${bt("set-ok", "OK", "go1")}</h1>
-      <h2>Geral</h2><div class="group"><label class="row"><span>Buscador</span><select data-set="search">${opt}</select></label>
+      <h2>Geral</h2><div class="group"><div class="row"><span>${isDefault ? "O Orla é o navegador padrão" : "Navegador padrão"}</span>${isDefault ? "" : bt("default", "Tornar padrão", "go1")}</div><label class="row"><span>Buscador</span><select data-set="search">${opt}</select></label>
         <label class="row"><span>Nova aba abre</span><input class="in-t" data-set="home" value="${esc(conf.home)}" placeholder="Página inicial do Orla" spellcheck="false"></label>${sw("restore", "Reabrir as abas da última vez")}</div>
       <h2>Aparência</h2><div class="group"><div class="row"><span>Tema</span>${seg("theme", [["light", "Claro"], ["dark", "Escuro"], ["system", "Sistema"]])}</div>
         <div class="row"><span>Fundo da página inicial</span><div class="bts">${seg("background", [["waves", "Orla"], ["plain", "Liso"], ["photo", "Foto"]])}${conf.background === "photo" ? bt("photo", "Trocar") : ""}</div></div></div>
       <h2>Privacidade</h2><div class="group">${sw("blockTrackers", "Bloquear rastreadores e anúncios")}${sw("strictTracking", "Bloqueio estrito")}${sw("sendGpc", "Pedir aos sites para não vender meus dados")}</div>
+      <h2>Senhas</h2><div class="group"><div class="row"><span>${keys.length ? `${keys.length} ${keys.length === 1 ? "senha guardada" : "senhas guardadas"}` : "Trazer do Brave, Chrome ou Edge (arquivo CSV)"}</span><div class="bts">${keys.length ? bt("keys", keysOpen ? "Esconder" : "Ver contas") : ""}${bt("pass-in", "Importar")}</div></div>
+        ${imported ? `<div class="row"><span>“${esc(imported)}” ainda está no PC e mostra as senhas para quem abrir</span>${bt("pass-file", busy === "pass-file?" ? "Confirmar" : "Apagar arquivo", "red")}</div>` : ""}
+        ${keysOpen ? `<div class="keys">${keys.map((k) => `<div class="it">${icon(k.site, lib.icons[host(k.site)])}<span class="go"><b>${esc(host(k.site))}</b><small>${esc(k.user || "sem usuário")}</small></span>${bt2("kcopy", k.id, "Copiar senha")}${a(`data-kdel="${k.id}"`, "Apagar", I.x)}</div>`).join("")}</div>
+        <div class="row"><span>Todas as senhas importadas</span>${bt("keys-del", busy === "keys-del?" ? "Confirmar" : "Apagar", "red")}</div>` : ""}</div>
       <h2>Dados</h2><div class="group">${lib.brave ? `<div class="row"><span>Favoritos e histórico do Brave</span>${bt("brave", "Importar")}</div>` : ""}
         <div class="row"><span>Histórico</span>${bt("set-hist", busy === "set-hist?" ? "Confirmar" : "Apagar", "red")}</div><div class="row"><span>Cookies e cache (sai das contas)</span>${bt("set-sites", busy === "set-sites?" ? "Confirmar" : "Apagar", "red")}</div></div>
       <h2>Orla ${esc(version)}</h2></div>`);
@@ -192,6 +199,11 @@
     "ext-dir": async () => { pending = (await call("ext_folder", {})) ?? null; renderSide(); },
     "ext-no": () => { pending = null; call("ext_cancel"); renderSide(); },
     "ext-yes": async () => { busy = "ext-yes"; renderSide(); const n = pending.name; const r = await call("ext_install"); pending = null; busy = ""; if (r !== undefined) toast(`${n} instalada`); show("extensions"); },
+    default: async () => { if ((await call("default_set")) !== undefined) toast("Na tela do Windows, clique em Definir padrão"); },
+    keys: () => { keysOpen = !keysOpen; renderSettings(); },
+    "pass-in": async () => { const r = await call("pass_import"); if (!r) return; imported = r.file; await loadKeys(); toast(`${r.added} ${r.added === 1 ? "senha importada" : "senhas importadas"}${r.skipped ? ` · ${r.skipped} de apps ou vazias ficaram de fora` : ""}`); },
+    "pass-file": () => sure("pass-file?", renderSettings, async () => { if ((await call("pass_forget_file")) !== undefined) { imported = null; toast("Arquivo apagado"); } renderSettings(); }),
+    "keys-del": () => sure("keys-del?", renderSettings, async () => { await call("pass_delete", { id: null }); keysOpen = false; loadKeys(); }),
     "set-ok": () => call("panel", { open: false }), photo: () => call("pick_photo"),
     brave: async () => { if ((await call("import_brave")) !== undefined) toast("Favoritos e histórico atualizados"); },
     "set-hist": () => sure("set-hist?", renderSettings, async () => { await call("history_clear"); toast("Histórico apagado"); }),
@@ -218,6 +230,8 @@
     else if (d.hdel) call("history_delete", { url: d.hdel });
     else if (d.file) call("download_open", { id: +d.file, folder: false });
     else if (d.show) call("download_open", { id: +d.show, folder: true });
+    else if (d.kcopy) { if ((await call("pass_copy", { id: +d.kcopy })) !== undefined) toast("Senha copiada"); }
+    else if (d.kdel) { const k = `kdel${d.kdel}`; if (busy !== k) { busy = k; toast("Clique de novo para apagar esta senha"); setTimeout(() => { if (busy === k) busy = ""; }, 4000); } else { busy = ""; await call("pass_delete", { id: +d.kdel }); loadKeys(); } }
     else if (d.eopen) call("ext_open", { id: d.eopen });
     else if (d.edel) { await call("ext_remove", { id: d.edel }); show("extensions"); }
     else if (d.seg) { if (d.seg === "background" && d.v === "photo" && !lib.photo) call("pick_photo"); else set(d.seg, d.v); }
@@ -254,6 +268,7 @@
   $("reload").onclick = () => act($("reload").classList.contains("busy") ? "stop" : "reload");
   const menu = (el, kind) => { const r = el.getBoundingClientRect(); call("menu", { kind, x: r.right + 3, y: r.bottom + 9 }); };
   $("more").onclick = () => menu($("more"), "main");
+  $("key").onclick = () => menu($("key"), "logins");
   $("me").onclick = () => (conf.photo ? menu($("me"), "account") : act("google-account"));
   $("w-close").onclick = () => win.close(); $("w-min").onclick = () => win.minimize(); $("w-max").onclick = () => win.toggleMaximize();
 
@@ -313,6 +328,9 @@
   const on = (name, f) => ears.push(listen(name, f));
   let heard = false;
   const loadLib = async () => { lib = (await call("library_get")) ?? lib; if (page === "history" && st.sidebar) hist = (await call("history_get", { query })) ?? hist; render(); renderHome(); renderSide(); renderSettings(); if ($("q")) $("q").value = query; };
+  const loadDefault = async () => { const v = await invoke("default_get").catch(() => isDefault); if (v !== isDefault) { isDefault = v; renderSettings(); } };
+  addEventListener("focus", loadDefault);
+  const loadKeys = async () => { keys = (await call("pass_list")) ?? keys; renderSettings(); };
   const home = () => active() && !active().url;
   on("tabs", ({ payload }) => { heard = true; const was = st, wasHome = home(); st = payload; render(); if (st.sidebar !== was.sidebar) (st.sidebar ? show(page) : (form = null)); if (home() && !wasHome) { folderOpen = null; loadLib(); } });
   on("blocked", ({ payload: [id, n] }) => { const t = st.tabs.find((t) => t.id === id); if (t) { t.blocked = n; if (id === st.active && !st.panel) count(n); } });
@@ -330,7 +348,7 @@
   Promise.all(ears).then(() => invoke("ui_ready")).then((b) => {
     if (!heard || !st.tabs.length) st = b.state;
     conf = b.settings; version = b.version;
-    applyConf(); render();
+    applyConf(); render(); loadKeys(); loadDefault();
     loadLib().then(() => { if (st.sidebar) show(page); if (home()) url.focus(); });
   });
 }

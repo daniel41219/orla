@@ -1,5 +1,5 @@
 // Biblioteca do Orla: favoritos, pastas, lista de leitura, histórico e ícones dos sites.
-// Fica em <dados>/library.json, só no computador da pessoa. Senhas nunca são lidas.
+// Fica em <dados>/library.json, só no computador da pessoa. As senhas ficam em passwords.rs.
 
 use base64::Engine as _;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
