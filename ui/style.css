@@ -47,8 +47,18 @@ img { display: block; }
 .cap button:hover { background: var(--hover); } .cap button:active { background: var(--press); }
 .cap button:disabled { opacity: .28; background: none; }
 #side.on, #pen.on { background: var(--hover); }
-#down.busy svg { animation: beat 1s ease-in-out infinite alternate; }
-@keyframes beat { to { opacity: .35; } }
+/* Botão de downloads: anel com o progresso, seta caindo e um "certo" no fim. A bolinha fica até a pessoa olhar. */
+#down { position: relative; } #down svg { width: 20px; height: 20px; overflow: visible; }
+.dt, .dp, .dc { opacity: 0; stroke-width: 2; } .dt { stroke: var(--press); } .dp { stroke: var(--focus); stroke-dasharray: 66; stroke-dashoffset: calc(66 * (1 - var(--p, 0))); transform: rotate(-90deg); transform-origin: 12px 12px; transition: stroke-dashoffset .25s linear; }
+.da { transform-origin: 12px 12px; transition: transform .25s, opacity .2s; } .dc { stroke: #28B14C; stroke-width: 2.6; stroke-dasharray: 16; stroke-dashoffset: 16; }
+#down.busy .dt, #down.busy .dp { opacity: 1; } #down.busy .da { transform: scale(.58); stroke-width: 2.6; } #down.busy .df { animation: fall 1s cubic-bezier(.5, 0, .4, 1) infinite; }
+#down.any .dp { stroke-dashoffset: 46; animation: spin2 1s linear infinite; }
+#down.ok .da { opacity: 0; transform: scale(.4); } #down.ok .dt { opacity: 1; stroke: #28B14C; } #down.ok .dc { opacity: 1; animation: tick .35s .12s ease-out forwards; } #down.ok svg { animation: hop .5s cubic-bezier(.3, 1.7, .5, 1); }
+#down.new::after { content: ""; position: absolute; top: 1px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--focus); box-shadow: 0 0 0 1.5px var(--cap); }
+@keyframes fall { 0% { transform: translateY(-7px); opacity: 0; } 30%, 65% { opacity: 1; } 65% { transform: none; } 100% { transform: translateY(3px); opacity: 0; } }
+@keyframes spin2 { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } } @keyframes tick { to { stroke-dashoffset: 0; } } @keyframes hop { 40% { transform: scale(1.3); } }
+.pb { display: block; height: 4px; margin-top: 4px; border-radius: 2px; background: var(--press); overflow: hidden; } .pb i { display: block; height: 100%; border-radius: 2px; background: var(--focus); transition: width .25s linear; }
+.it svg.good { color: #28B14C; } .it svg.fail { color: var(--red); }
 
 #addr { width: clamp(220px, 42vw, 680px); flex: 0 1 auto; padding: 0 4px 0 14px; gap: 2px; }
 #addr:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 55%, transparent); }
@@ -175,4 +185,4 @@ button:active:not(:disabled) { transition-duration: .06s; }
 .sw:active::after { width: 25px; } .sw:checked:active::after { margin-left: -4px; }
 .sw::after { transition: transform .25s cubic-bezier(.3, 1.4, .5, 1), width .15s, margin .15s; }
 
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .spin { animation-duration: 2.5s; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .spin { animation-duration: 2.5s; } #down *, #down svg { animation-iteration-count: 1 !important; animation-duration: .01s !important; } }

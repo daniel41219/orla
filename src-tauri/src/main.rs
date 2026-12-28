@@ -59,19 +59,38 @@ struct Tab {
     ink: bool,
     /// Contas com senha importada para este site.
     logins: usize,
+    /// Pedida por uma página e ainda em branco.
+    #[serde(skip)]
+    waiting: bool,
     /// Já tem webview? Abas restauradas só carregam quando são abertas.
     #[serde(skip)]
     live: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Download {
     id: u32,
     name: String,
     url: String,
     path: PathBuf,
-    /// active | done | failed
-    state: &'static str,
+    /// active | done | failed | canceled
+    state: String,
+    got: i64,
+    /// 0 = o site não informou o tamanho.
+    total: i64,
+    /// De uma aba privada: não vai para o disco.
+    #[serde(skip)]
+    private: bool,
+    /// Janela em que começou; vazio = de uma vez anterior em que o Orla abriu.
+    #[serde(skip)]
+    win: String,
+    /// Aba que começou.
+    #[serde(skip)]
+    tab: Option<u32>,
+    /// O motor não avisa mais nada sobre este: vale só o disco.
+    #[serde(skip)]
+    deaf: bool,
 }
 
 #[derive(Default)]
@@ -111,6 +130,9 @@ type Conf = Mutex<Settings>;
 
 /// Histórico ou sessão mudaram e ainda não foram para o disco.
 static DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// A pessoa confirmou que quer fechar com um download no meio.
+static LEAVE: AtomicBool = AtomicBool::new(false);
 
 type R<T> = Result<T, String>;
 
@@ -254,30 +276,172 @@ pub(crate) fn on_fullscreen(app: &AppHandle, on: bool) {
     });
 }
 
-fn on_download(app: &AppHandle, ev: DownloadEvent<'_>) -> bool {
+fn on_download(app: &AppHandle, win: &str, from: Option<u32>, ev: DownloadEvent<'_>) -> bool {
+    let ended = matches!(ev, DownloadEvent::Finished { .. });
     match ev {
         DownloadEvent::Requested { url, destination } => {
             let dir = downloads_dir(app);
+            let page = from.and_then(|i| tab(app, i));
+            let private = page.as_ref().is_some_and(|t| t.private);
+            let deaf = page.is_some_and(|t| t.waiting);
             let name = destination.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
             let mut s = lock!(app, Shared);
+            // A conexão caiu e o motor está tentando de novo: continua na mesma linha da lista.
+            let again = s.downloads.iter().position(|d| d.state == "active" && d.tab == from && d.url == url.as_str() && !engine::receiving(d.id));
+            let old = again.map(|i| s.downloads.remove(i).id);
             let path = free_path(&dir, &name, |p| s.downloads.iter().any(|d| d.state == "active" && d.path == p));
             *destination = path.clone();
-            s.next += 1;
-            let id = s.next;
+            let id = old.unwrap_or_else(|| {
+                s.next += 1;
+                let (h, id) = (app.clone(), s.next);
+                std::thread::spawn(move || watch_file(&h, id));
+                id
+            });
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-            s.downloads.insert(0, Download { id, name, url: url.to_string(), path, state: "active" });
+            s.downloads.insert(0, Download { id, name, url: url.to_string(), path, state: "active".into(), private, win: win.into(), tab: from, deaf, ..Default::default() });
         }
         DownloadEvent::Finished { url, path, success } => {
             let mut s = lock!(app, Shared);
-            let same = |d: &&mut Download| d.state == "active" && path.as_ref().map_or(d.url == url.as_str(), |p| *p == d.path);
+            let same = |d: &&mut Download| d.state == "active" && path.as_ref().map_or_else(|| d.url == url.as_str() && !d.deaf && !engine::receiving(d.id), |p| *p == d.path);
             if let Some(d) = s.downloads.iter_mut().find(same) {
-                d.state = if success { "done" } else { "failed" };
+                d.state = if success { "done" } else { "failed" }.into();
+                if success {
+                    d.got = std::fs::metadata(&d.path).map_or(d.got, |m| m.len() as i64);
+                }
             }
         }
         _ => {}
     }
-    let _ = app.emit_to("ui", "downloads", ());
+    downloads_changed(app, win);
+    if let Some(id) = from {
+        after_download(app, id, ended);
+    }
     true
+}
+
+/// O download depende da página que o começou: fechada a aba, ela fica escondida até o arquivo terminar.
+fn after_download(app: &AppHandle, id: u32, ended: bool) {
+    let h = app.clone();
+    std::thread::spawn(move || {
+        let _ = h.clone().run_on_main_thread(move || match tab(&h, id) {
+            // Aba que a página abriu só para baixar: ficaria em branco.
+            Some(t) if t.waiting => {
+                close_tab(&h, id);
+            }
+            None if ended && !downloading(&h, id) => {
+                if let Some(wv) = view(&h, id) {
+                    let _ = wv.close();
+                }
+            }
+            _ => {}
+        });
+    });
+}
+
+/// Rede de segurança: nem todo fim chega pelo motor. Ele desliga os avisos da aba que virou download e às vezes
+/// não conta que a conexão caiu de vez. Aqui se confere pelo arquivo no disco.
+fn watch_file(app: &AppHandle, id: u32) {
+    let (mut free, mut seen) = (0, false);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let Some(d) = lock!(app, Shared).downloads.iter().find(|d| d.id == id).cloned() else { return };
+        if d.state == "done" || d.state == "failed" {
+            return;
+        }
+        let size = std::fs::metadata(&d.path).ok().map(|m| m.len() as i64);
+        seen |= size.is_some();
+        // Enquanto baixa, o motor segura o arquivo aberto.
+        free = if size.is_some() && !in_use(&d.path) || size.is_none() { free + 1 } else { 0 };
+        if d.state == "canceled" {
+            let shared = lock!(app, Shared).downloads.iter().any(|o| o.id > id && o.path == d.path);
+            if free >= 2 || shared {
+                // Só o pedaço deste download; se o antivírus segurar o arquivo, tenta de novo.
+                if !shared && seen && size.is_some() && std::fs::remove_file(&d.path).is_err() {
+                    continue;
+                }
+                return;
+            }
+            continue;
+        }
+        if let Some(n) = size.filter(|n| *n > d.got) {
+            on_progress(app, id, n, d.total);
+        }
+        // Sem arquivo ainda: pode só estar começando.
+        if free < if !seen { 100 } else if d.deaf { 3 } else { 10 } {
+            continue;
+        }
+        // Com o motor atento, só vale se ele também diz que parou: ele pode estar verificando o arquivo.
+        if !d.deaf {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = app.run_on_main_thread(move || {
+                let _ = tx.send(engine::receiving(id));
+            });
+            if rx.recv().unwrap_or(true) {
+                continue;
+            }
+        }
+        let got = size.unwrap_or(0);
+        let ok = size.is_some() && (d.total == 0 || got >= d.total);
+        if let Some(d) = lock!(app, Shared).downloads.iter_mut().find(|d| d.id == id && d.state == "active") {
+            d.state = if ok { "done" } else { "failed" }.into();
+            d.got = got;
+        }
+        downloads_changed(app, &d.win);
+        if let Some(t) = d.tab {
+            after_download(app, t, true);
+        }
+        return;
+    }
+}
+
+#[cfg(windows)]
+fn in_use(p: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(p).is_err()
+}
+#[cfg(not(windows))]
+fn in_use(_: &std::path::Path) -> bool {
+    false
+}
+
+fn downloading(app: &AppHandle, tab: u32) -> bool {
+    lock!(app, Shared).downloads.iter().any(|d| d.state == "active" && d.tab == Some(tab))
+}
+
+/// Um download começou, terminou ou foi cancelado: guarda a lista e mostra o aviso na janela dele.
+fn downloads_changed(app: &AppHandle, win: &str) {
+    save_downloads(app);
+    let _ = app.emit_to("ui", "downloads", ());
+    let (h, win) = (app.clone(), win.to_string());
+    std::thread::spawn(move || {
+        if let Err(e) = commands::card(&h, &win) {
+            eprintln!("Orla: aviso de download: {e}");
+        }
+    });
+}
+
+fn save_downloads(app: &AppHandle) {
+    let list: Vec<Download> = lock!(app, Shared).downloads.iter().filter(|d| !d.private).take(100).cloned().collect();
+    let _ = library::write(app, "downloads.json", &list);
+}
+
+/// O download que está sendo gravado neste arquivo.
+fn download_id(app: &AppHandle, path: &str) -> Option<u32> {
+    let p = std::path::Path::new(path);
+    lock!(app, Shared).downloads.iter().find(|d| d.state == "active" && d.path == p).map(|d| d.id)
+}
+
+fn on_progress(app: &AppHandle, id: u32, got: i64, total: i64) {
+    let win = {
+        let mut s = lock!(app, Shared);
+        let Some(d) = s.downloads.iter_mut().find(|d| d.id == id && d.state == "active") else { return };
+        (d.got, d.total) = (got.max(0), total.max(0));
+        d.win.clone()
+    };
+    let _ = app.emit_to("ui", "downloads", ());
+    if let Some(c) = app.get_webview(&format!("aviso-{win}")) {
+        let _ = c.eval("window.go?.()");
+    }
 }
 
 fn downloads_dir(app: &AppHandle) -> PathBuf {
@@ -378,6 +542,7 @@ fn create_view(app: &AppHandle, id: u32, url: Url, env: Option<engine::Env>) -> 
             if !done || !is_web(p.url()) {
                 return;
             }
+            update(&h2, id, |t| t.waiting = false);
             let pdf = study::original(p.url().as_str());
             if !private {
                 let real = pdf.as_deref().unwrap_or(p.url().as_str());
@@ -401,7 +566,7 @@ fn create_view(app: &AppHandle, id: u32, url: Url, env: Option<engine::Env>) -> 
             }
             update(&h3, id, |t| t.title = title);
         })
-        .on_download(move |_, ev| on_download(&h5, ev))
+        .on_download(move |_, ev| on_download(&h5, "main", Some(id), ev))
         .on_new_window(move |_, features| {
             // Janelinhas com tamanho (como a de "Entrar com o Google") precisam continuar ligadas à página.
             // As outras viram abas em `engine::attach_popups`.
@@ -422,6 +587,7 @@ fn create_view(app: &AppHandle, id: u32, url: Url, env: Option<engine::Env>) -> 
     }
     engine::attach_pdf(&wv, app.clone());
     engine::attach_popups(&wv, app.clone(), private);
+    engine::attach_downloads(&wv, app.clone());
     blocker::attach(&wv, app.clone(), id);
     layout(app);
     Ok(())
@@ -433,6 +599,7 @@ fn open_popup(app: &AppHandle, url: &str, private: bool, env: engine::Env) -> R<
     let u = Url::parse(url).unwrap_or(blank);
     let id = open_tab(app, Some(u.clone()), private, false)?;
     create_view(app, id, u, Some(env))?;
+    update(app, id, |t| t.waiting = true);
     Ok(id)
 }
 
@@ -457,6 +624,7 @@ fn open_tab(app: &AppHandle, url: Option<Url>, private: bool, select: bool) -> R
             pdf: false,
             ink: false,
             logins: 0,
+            waiting: false,
             live: false,
         };
         // Aba nova entra ao lado da atual.
@@ -524,7 +692,7 @@ fn close_tab(app: &AppHandle, id: u32) {
         let mut s = lock!(app, Shared);
         let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
         let t = s.tabs.remove(i);
-        if !t.private && !t.url.is_empty() {
+        if !t.private && !t.waiting && !t.url.is_empty() {
             s.closed.push(t.url);
         }
         if s.active == Some(id) {
@@ -535,7 +703,15 @@ fn close_tab(app: &AppHandle, id: u32) {
         }
     };
     if let Some(wv) = view(app, id) {
-        let _ = wv.close();
+        if downloading(app, id) {
+            let _ = wv.hide();
+            // Para o som e o resto da página. Bem no começo, sair da página ainda cancelaria o download.
+            if lock!(app, Shared).downloads.iter().any(|d| d.tab == Some(id) && d.got > 0) {
+                let _ = wv.navigate(Url::parse("about:blank").unwrap());
+            }
+        } else {
+            let _ = wv.close();
+        }
     }
     match next {
         Some(n) => select_tab(app, n),
@@ -838,12 +1014,13 @@ fn open_app_window(app: &AppHandle, url: Url) -> R<()> {
             }
         })
         .on_document_title_changed(move |_, t| drop(w.set_title(&t)))
-        .on_download(move |_, ev| on_download(&d, ev))
+        .on_download(move |w, ev| on_download(&d, w.window().label(), None, ev))
         .on_new_window(|_, f| if f.size().is_some() { NewWindowResponse::Allow } else { NewWindowResponse::Deny });
     let wv = win.add_child(b, LogicalPosition::new(0.0, 0.0), size).map_err(text_err)?;
     blocker::attach(&wv, app.clone(), 0);
     engine::attach_ink_key(&wv, app.clone());
     engine::attach_popups(&wv, app.clone(), false);
+    engine::attach_downloads(&wv, app.clone());
     engine::attach_pdf(&wv, app.clone());
     Ok(())
 }
@@ -929,14 +1106,22 @@ fn ensure_main(app: &AppHandle, front: bool) -> R<()> {
 
     let h = app.clone();
     win.on_window_event(move |e| match e {
+        WindowEvent::Moved(_) => commands::card_place(&h, "main", None),
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
             layout(&h);
+            commands::card_place(&h, "main", None);
             let max = h.get_window("main").is_some_and(|w| w.is_maximized().unwrap_or(false));
             let _ = h.emit_to("ui", "maximized", max);
         }
-        WindowEvent::CloseRequested { .. } => {
+        WindowEvent::CloseRequested { api, .. } => {
+            let busy = lock!(h, Shared).downloads.iter().any(|d| d.state == "active" && d.win == "main");
+            if busy && !LEAVE.swap(false, Ordering::Relaxed) {
+                api.prevent_close();
+                ask_leave(&h);
+                return;
+            }
             save_all(&h);
-            if let Some(m) = h.get_window("menu") {
+            for m in ["menu", "aviso-main"].iter().filter_map(|l| h.get_window(l)) {
                 let _ = m.close();
             }
             let mut s = lock!(h, Shared);
@@ -964,6 +1149,25 @@ fn ensure_main(app: &AppHandle, front: bool) -> R<()> {
         None => drop(open_tab(app, None, false, true)?),
     }
     Ok(())
+}
+
+fn ask_leave(app: &AppHandle) {
+    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+    let (Some(win), h) = (app.get_window("main"), app.clone()) else { return };
+    app.dialog()
+        .message("Se você fechar o Orla agora, o download em andamento é cancelado.")
+        .title("Download em andamento")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Fechar mesmo assim".into(), "Continuar baixando".into()))
+        .parent(&win)
+        .show(move |yes| {
+            if yes {
+                LEAVE.store(true, Ordering::Relaxed);
+                if let Some(w) = h.get_window("main") {
+                    let _ = w.close();
+                }
+            }
+        });
 }
 
 fn save_all(app: &AppHandle) {
@@ -1010,13 +1214,22 @@ fn main() {
             commands::clear_sites, commands::pick_photo, commands::ext_list, commands::ext_store, commands::ext_folder,
             commands::ext_install, commands::ext_cancel, commands::ext_toggle, commands::ext_remove,
             commands::ext_open, commands::pass_list, commands::pass_import, commands::pass_delete, commands::pass_copy,
-            commands::pass_forget_file, commands::default_get, commands::default_set
+            commands::pass_forget_file, commands::default_get, commands::default_set, commands::card_get,
+            commands::card_show, commands::card_hide, commands::download_cancel
         ])
         .setup(|app| {
             let h = app.handle();
             blocker::init(h);
             study::init(h);
             passwords::init(h);
+            {
+                let mut s = lock!(h, Shared);
+                s.downloads = library::read::<Vec<Download>>(h, "downloads.json").unwrap_or_default();
+                for d in s.downloads.iter_mut().filter(|d| d.state == "active") {
+                    d.state = "failed".into(); // o Orla foi fechado no meio
+                }
+                s.next = s.downloads.iter().map(|d| d.id).max().unwrap_or(0);
+            }
             let conf = library::read::<Settings>(h, "settings.json").unwrap_or_default().sanitized();
             blocker::configure(conf.block_trackers, conf.send_gpc, conf.strict_tracking);
             h.manage::<Conf>(Mutex::new(conf));
@@ -1281,12 +1494,16 @@ mod commands {
                 item("settings", "Configurações", "Ctrl+,", true),
             ]
         };
-        let dark = match lock!(app, Conf).theme.as_str() {
+        Ok(Menu { items, dark: dark(&app) })
+    }
+
+    /// Tema escolhido; None = o do Windows.
+    fn dark(app: &AppHandle) -> Option<bool> {
+        match lock!(app, Conf).theme.as_str() {
             "dark" => Some(true),
             "light" => Some(false),
             _ => None,
-        };
-        Ok(Menu { items, dark })
+        }
     }
 
     #[tauri::command]
@@ -1443,16 +1660,128 @@ mod commands {
 
     #[tauri::command]
     pub async fn download_open(webview: Webview, app: AppHandle, id: u32, folder: bool) -> R<()> {
-        guard(&webview)?;
+        guard(&webview).or_else(|_| guard_card(&webview))?;
         let d = lock!(app, Shared).downloads.iter().find(|d| d.id == id && d.state == "done").cloned();
         let p = d.ok_or("o arquivo ainda não está pronto")?.path;
         if !p.exists() {
             return Err("O arquivo foi movido ou apagado.".into());
         }
         if !folder && study::is_pdf_path(&p) {
+            ensure_main(&app, true)?;
             return open_file(&app, Url::from_file_path(p).map_err(|_| "caminho inválido")?);
         }
         if folder { tauri_plugin_opener::reveal_item_in_dir(p) } else { tauri_plugin_opener::open_path(p, None::<&str>) }.map_err(text_err)
+    }
+
+    #[tauri::command]
+    pub async fn download_cancel(webview: Webview, app: AppHandle, id: u32) -> R<()> {
+        guard(&webview).or_else(|_| guard_card(&webview))?;
+        let (win, tab) = {
+            let mut s = lock!(app, Shared);
+            let d = s.downloads.iter_mut().find(|d| d.id == id && d.state == "active").ok_or("o download já terminou")?;
+            d.state = "canceled".into();
+            (d.win.clone(), d.tab.filter(|_| d.deaf))
+        };
+        engine::cancel_download(&app, id);
+        if let Some(t) = tab {
+            after_download(&app, t, true);
+        }
+        downloads_changed(&app, &win);
+        Ok(())
+    }
+
+    // ---------- Aviso de download ----------
+
+    /// Largura da janelinha, com 16 de folga de cada lado para a sombra.
+    const CARD: f64 = 372.0;
+
+    fn guard_card(wv: &Webview) -> R<()> {
+        wv.label().starts_with("aviso-").then_some(()).ok_or("negado".into())
+    }
+
+    /// Abre (ou atualiza) o aviso por cima da janela em que o download começou.
+    pub fn card(app: &AppHandle, win: &str) -> R<()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let label = format!("aviso-{win}");
+        if let Some(c) = app.get_webview(&label) {
+            return c.eval("window.go?.()").map_err(text_err);
+        }
+        let Some(owner) = app.get_window(win) else { return Ok(()) };
+        let w = WindowBuilder::new(app, &label)
+            .owner(&owner)
+            .map_err(text_err)?
+            .title("Aviso do Orla")
+            .inner_size(CARD, 120.0)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build()
+            .map_err(text_err)?;
+        let b = WebviewBuilder::new(&label, WebviewUrl::App("aviso.html".into()))
+            .data_directory(library::data_dir(app).join("ui"))
+            .transparent(true)
+            .focused(false)
+            .auto_resize()
+            .disable_drag_drop_handler();
+        w.add_child(b, LogicalPosition::new(0.0, 0.0), LogicalSize::new(CARD, 120.0)).map(drop).map_err(text_err)
+    }
+
+    /// Canto de cima, à direita, logo abaixo da barra. Acompanha a janela quando ela se move.
+    pub fn card_place(app: &AppHandle, win: &str, height: Option<f64>) {
+        let (Some(w), Some(owner)) = (app.get_window(&format!("aviso-{win}")), app.get_window(win)) else { return };
+        if height.is_none() && !w.is_visible().unwrap_or(false) {
+            return;
+        }
+        let k = owner.scale_factor().unwrap_or(1.0);
+        let (Ok(at), Ok(size)) = (owner.inner_position(), owner.inner_size()) else { return };
+        let (at, size) = (at.to_logical::<f64>(k), size.to_logical::<f64>(k));
+        let top = if win == "main" { TOOLBAR + if lock!(app, Shared).tabs.len() > 1 { TABS } else { 0.0 } } else { 6.0 };
+        if let Some(h) = height {
+            let _ = w.set_size(LogicalSize::new(CARD, h.clamp(40.0, 500.0)));
+        }
+        let _ = w.set_position(LogicalPosition::new(at.x + size.width - CARD + 2.0, at.y + top - 8.0));
+    }
+
+    #[derive(Serialize)]
+    pub struct Card {
+        items: Vec<Download>,
+        dark: Option<bool>,
+    }
+
+    #[tauri::command]
+    pub async fn card_get(webview: Webview, app: AppHandle) -> R<Card> {
+        guard_card(&webview)?;
+        let win = webview.label().trim_start_matches("aviso-").to_string();
+        let items = lock!(app, Shared).downloads.iter().filter(|d| d.win == win).take(20).cloned().collect();
+        Ok(Card { items, dark: dark(&app) })
+    }
+
+    /// Devolve se o aviso ficou na tela.
+    #[tauri::command]
+    pub async fn card_show(webview: Webview, app: AppHandle, height: f64) -> R<bool> {
+        guard_card(&webview)?;
+        let win = webview.label().trim_start_matches("aviso-").to_string();
+        let owner = app.get_window(&win).ok_or("sem janela")?;
+        if owner.is_fullscreen().unwrap_or(false) || owner.is_minimized().unwrap_or(false) {
+            return Ok(false);
+        }
+        card_place(&app, &win, Some(height));
+        let w = webview.window();
+        if !w.is_visible().unwrap_or(false) {
+            engine::show_quietly(&w);
+        }
+        Ok(true)
+    }
+
+    #[tauri::command]
+    pub async fn card_hide(webview: Webview) -> R<()> {
+        guard_card(&webview)?;
+        webview.window().hide().map_err(text_err)
     }
 
     /// Limpa a lista; os arquivos continuam no PC.
@@ -1460,6 +1789,7 @@ mod commands {
     pub async fn downloads_clear(webview: Webview, app: AppHandle) -> R<()> {
         guard(&webview)?;
         lock!(app, Shared).downloads.retain(|d| d.state == "active");
+        save_downloads(&app);
         let _ = app.emit_to("ui", "downloads", ());
         Ok(())
     }

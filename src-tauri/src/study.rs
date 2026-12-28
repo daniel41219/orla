@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tauri::http::{Method, Request, Response};
-use tauri::{AppHandle, Emitter, Manager, Url, Webview};
+use tauri::{AppHandle, Manager, Url, Webview};
 
 pub const SCHEME: &str = "orla-pdf";
 const HOST: &str = "orla-pdf.localhost";
@@ -329,9 +329,9 @@ fn api(app: &AppHandle, what: &str, url: &Url, req: Request<Vec<u8>>) -> R<(&'st
                 let mut s = lock!(app, Shared);
                 s.next += 1;
                 let id = s.next;
-                s.downloads.insert(0, Download { id, name: name.clone(), url: doc.url.clone(), path, state: "done" });
+                s.downloads.insert(0, Download { id, name: name.clone(), url: doc.url.clone(), path, state: "done".into(), private: doc.private, win: "main".into(), ..Default::default() });
             }
-            let _ = app.emit_to("ui", "downloads", ());
+            crate::downloads_changed(app, "main");
             Ok(("text/plain; charset=utf-8", name.into_bytes()))
         }
         _ => Err("pedido desconhecido".into()),

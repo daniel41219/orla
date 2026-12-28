@@ -132,8 +132,11 @@
     const rows = hist.items.map((v) => { const d = day(v.last), h = d === prev ? "" : `<h3>${esc(d)}</h3>`; prev = d; return `${h}<div class="it">${icon(v.url, hist.icons[host(v.url)])}<button class="go" data-url="${esc(v.url)}" title="${esc(v.url)}"><b>${esc(v.title || v.url)}</b><small>${esc(host(v.url))}</small></button>${a(`data-hdel="${esc(v.url)}"`, "Apagar", I.x)}</div>`; }).join("");
     return head("Histórico", bt("hist-clear", busy === "sure" ? "Confirmar" : "Limpar", "red")) + `<input class="in-t" id="q" type="search" placeholder="Buscar no histórico" aria-label="Buscar no histórico"><div id="rows">${rows || '<p class="none">Nada por aqui.</p>'}</div>`;
   }
-  const STATE = { active: "Baixando…", done: "Concluído", failed: "Não foi concluído" };
-  const sideDownloads = () => head("Downloads", downs.length ? bt("down-clear", "Limpar lista") : "") + (downs.map((d) => `<div class="it">${d.state === "active" ? '<span class="ic spin"></span>' : svg(I.down)}<button class="go" data-file="${d.id}"${d.state === "done" ? "" : " disabled"} title="${esc(d.path)}"><b>${esc(d.name)}</b><small>${STATE[d.state]} · ${esc(host(d.url))}</small></button>${d.state === "done" ? a(`data-show="${d.id}"`, "Mostrar na pasta", I.folder) : ""}</div>`).join("") || '<p class="none">Os arquivos que você baixar aparecem aqui e ficam na pasta Downloads do PC.</p>');
+  const STATE = { active: "Baixando…", done: "Concluído", failed: "Não foi concluído", canceled: "Cancelado" };
+  const size = (n) => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB` : `${(n / 1e9).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} GB`;
+  const OK = "M4.5 12a7.5 7.5 0 1 0 15 0 7.5 7.5 0 1 0-15 0M8.5 12.300l2.5 2.500 4.500-5", BAD = "M4.5 12a7.5 7.5 0 1 0 15 0 7.5 7.5 0 1 0-15 0M12 8v4.500M12 15.600v.1";
+  const downText = (d) => d.state === "active" ? (d.total ? `${Math.floor(d.got / d.total * 100)}% · ${size(d.got)} de ${size(d.total)}` : d.got ? `Baixando · ${size(d.got)}` : STATE.active) : `${STATE[d.state]}${d.state === "done" && d.got ? ` · ${size(d.got)}` : ""}${host(d.url) ? ` · ${esc(host(d.url))}` : ""}`;
+  const sideDownloads = () => head("Downloads", downs.length ? bt("down-clear", "Limpar lista") : "") + (downs.map((d) => `<div class="it">${d.state === "active" ? '<span class="ic spin"></span>' : svg(d.state === "done" ? OK : BAD).replace("<svg", `<svg class="${d.state === "done" ? "good" : "fail"}"`)}<button class="go" data-file="${d.id}"${d.state === "done" ? "" : " disabled"} title="${esc(d.path)}"><b>${esc(d.name)}</b><small>${downText(d)}</small>${d.state === "active" && d.total ? `<span class="pb"><i style="width:${(d.got / d.total * 100).toFixed(1)}%"></i></span>` : ""}</button>${d.state === "done" ? a(`data-show="${d.id}"`, "Mostrar na pasta", I.folder) : d.state === "active" ? a(`data-stop="${d.id}"`, "Cancelar", I.x) : ""}</div>`).join("") || '<p class="none">Os arquivos que você baixar aparecem aqui e ficam na pasta Downloads do PC.</p>');
   function sideExtensions() {
     let f = `<form class="form" id="f-ext"><label>Link da extensão na Chrome Web Store<input class="in-t" name="link" placeholder="https://chromewebstore.google.com/detail/…"></label><div class="bts">${bt("ext-shop", "Abrir a loja")}<button class="bt go1"${busy === "ext" ? " disabled" : ""}>${busy === "ext" ? "Baixando…" : "Continuar"}</button></div></form>`;
     if (pending) f = `<div class="form"><p><b>Instalar “${esc(pending.name)}” ${esc(pending.version)}?</b></p>${pending.asks.length ? `<p>Ela vai poder:</p><ul>${pending.asks.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "<p>Ela não pede acesso especial.</p>"}<div class="bts">${bt("ext-no", "Cancelar")}${bt("ext-yes", busy === "ext-yes" ? "Instalando…" : "Instalar", "go1")}</div></div>`;
@@ -144,7 +147,7 @@
     page = p; busy = "";
     if (p !== "bookmarks") form = null;
     if (p === "history") hist = (await call("history_get", { query })) ?? hist;
-    if (p === "downloads") downs = (await call("downloads_get")) ?? downs;
+    if (p === "downloads") { downs = (await call("downloads_get")) ?? downs; $("down").classList.remove("new"); }
     if (p === "extensions") { renderSide(); exts = (await call("ext_list")) ?? []; }
     renderSide();
     if (p === "history" && $("q")) $("q").value = query;
@@ -229,6 +232,7 @@
     else if (d.rdel) call("reading_delete", { url: d.rdel });
     else if (d.hdel) call("history_delete", { url: d.hdel });
     else if (d.file) call("download_open", { id: +d.file, folder: false });
+    else if (d.stop) call("download_cancel", { id: +d.stop });
     else if (d.show) call("download_open", { id: +d.show, folder: true });
     else if (d.kcopy) { if ((await call("pass_copy", { id: +d.kcopy })) !== undefined) toast("Senha copiada"); }
     else if (d.kdel) { const k = `kdel${d.kdel}`; if (busy !== k) { busy = k; toast("Clique de novo para apagar esta senha"); setTimeout(() => { if (busy === k) busy = ""; }, 4000); } else { busy = ""; await call("pass_delete", { id: +d.kdel }); loadKeys(); } }
@@ -335,7 +339,19 @@
   on("tabs", ({ payload }) => { heard = true; const was = st, wasHome = home(); st = payload; render(); if (st.sidebar !== was.sidebar) (st.sidebar ? show(page) : (form = null)); if (home() && !wasHome) { folderOpen = null; loadLib(); } });
   on("blocked", ({ payload: [id, n] }) => { const t = st.tabs.find((t) => t.id === id); if (t) { t.blocked = n; if (id === st.active && !st.panel) count(n); } });
   on("library", loadLib);
-  on("downloads", async () => { downs = (await call("downloads_get")) ?? downs; $("down").classList.toggle("busy", downs.some((d) => d.state === "active")); if (page === "downloads") renderSide(); });
+  let okTimer;
+  on("downloads", async () => {
+    const was = new Map(downs.map((d) => [d.id, d.state])), b = $("down");
+    downs = (await call("downloads_get")) ?? downs;
+    const run = downs.filter((d) => d.state === "active"), known = run.length > 0 && run.every((d) => d.total);
+    b.classList.toggle("busy", run.length > 0); b.classList.toggle("any", run.length > 0 && !known);
+    b.style.setProperty("--p", known ? run.reduce((n, d) => n + d.got, 0) / run.reduce((n, d) => n + d.total, 0) : 0);
+    if (downs.some((d) => d.state === "done" && was.get(d.id) !== "done")) {
+      if (!(st.sidebar && page === "downloads")) b.classList.add("new");
+      if (!run.length) { b.classList.remove("ok"); void b.offsetWidth; b.classList.add("ok"); clearTimeout(okTimer); okTimer = setTimeout(() => b.classList.remove("ok"), 3500); }
+    }
+    if (page === "downloads") renderSide();
+  });
   on("settings", ({ payload }) => { conf = payload; applyConf(); });
   on("toast", ({ payload }) => toast(payload));
   on("ask", async ({ payload: w }) => {
@@ -348,6 +364,7 @@
   Promise.all(ears).then(() => invoke("ui_ready")).then((b) => {
     if (!heard || !st.tabs.length) st = b.state;
     conf = b.settings; version = b.version;
+    invoke("downloads_get").then((d) => { downs = d; });
     applyConf(); render(); loadKeys(); loadDefault();
     loadLib().then(() => { if (st.sidebar) show(page); if (home()) url.focus(); });
   });

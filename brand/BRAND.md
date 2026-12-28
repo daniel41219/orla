@@ -57,7 +57,7 @@ O Orla é **sereno, honesto e cuidadoso**. Pense num salva-vidas tranquilo: est�
 
 ### Símbolo
 
-Um sol se pondo no horizonte, dentro do formato de ícone de app. O sol é a página que você visita. A linha do horizonte é a borda que o Orla protege. Os reflexos na água lembram que o que acontece no navegador fica nele.
+Um sol nascendo atrás de uma onda, numa placa branca de contorno preto. O sol é a página que você visita. A onda é a borda que o Orla protege. Só preto e branco, em traço simples.
 
 | Arquivo | Uso |
 | --- | --- |
@@ -76,15 +76,15 @@ O nome **orla** é desenhado com traço geométrico de espessura única e pontas
 
 - **Área de respiro:** em volta do logo, deixe livre pelo menos a altura do "o" do logotipo.
 - **Tamanho mínimo:** ícone a 16 px (use `orla-symbol.svg` abaixo de 24 px), logotipo a 64 px de largura.
-- **Fundos:** ícone colorido em qualquer fundo. Logotipo claro só em fundo claro e escuro só em fundo escuro.
+- **Fundos:** o ícone vai em qualquer fundo. Logotipo claro só em fundo claro e escuro só em fundo escuro.
 
 ### Não faça
 
-- Não mude as cores do ícone nem troque o gradiente.
+- Não coloque cor nem gradiente no ícone: ele é preto e branco.
 - Não estique, gire ou incline o logo.
 - Não coloque sombra, contorno ou brilho no logotipo.
 - Não troque o logotipo por texto digitado numa fonte qualquer.
-- Não use o sol coral sozinho como logo (ele só funciona com o horizonte).
+- Não use o sol sozinho como logo (ele só funciona com a onda).
 
 ### No README do repositório
 
@@ -99,7 +99,7 @@ Para trocar o logo automaticamente no tema escuro do GitHub:
 
 ## 4. Cores
 
-A paleta sai do próprio símbolo: céu, sol e mar. O **branco** domina, o **Céu** guia as ações e o **Coral** aparece pouco, só quando algo importa.
+O ícone é preto e branco. As cores de apoio vêm do lugar que ele desenha: céu, sol e mar. O **branco** domina, o **Céu** guia as ações e o **Coral** aparece pouco, só quando algo importa.
 
 | Nome | Hex | Papel |
 | --- | --- | --- |

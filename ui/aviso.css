@@ -1,0 +1,39 @@
+/* Aviso de download: janelinha transparente por cima das páginas, perto do botão de downloads. */
+:root { --bg: #FBFBFD; --ink: #1D1D1F; --soft: #77777D; --track: rgba(0,0,0,.1); --btn: rgba(0,0,0,.07); --press: rgba(0,0,0,.14); --edge: rgba(0,0,0,.13); --ok: #28B14C; --bad: #D70015; color-scheme: light; }
+:root[data-theme="dark"] { --bg: #2A2A2D; --ink: #F5F5F7; --soft: #A5A5AB; --track: rgba(255,255,255,.16); --btn: rgba(255,255,255,.12); --press: rgba(255,255,255,.2); --edge: rgba(255,255,255,.14); --ok: #30D158; --bad: #FF6961; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; } html, body { background: transparent; overflow: hidden; }
+body { padding: 16px; color: var(--ink); font: 13.5px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; user-select: none; }
+#c { background: var(--bg); border-radius: 18px; box-shadow: 0 0 0 .5px var(--edge), 0 6px 16px rgba(0,0,0,.22); transform-origin: calc(100% - 90px) 0; opacity: 0; }
+#c.in { opacity: 1; animation: in .42s cubic-bezier(.2, 1.35, .35, 1); }
+/* Some entrando no botão de downloads. */
+#c.out { opacity: 0; transform: translateY(-26px) scale(.25); transition: transform .3s cubic-bezier(.5, 0, .9, .5), opacity .24s .06s; }
+@keyframes in { from { opacity: 0; transform: translateY(-18px) scale(.7); } }
+.d { display: grid; grid-template-columns: 46px 1fr auto; gap: 0 12px; align-items: center; padding: 12px 10px 12px 12px; }
+.d + .d { border-top: 1px solid var(--track); }
+b, small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } b { font-weight: 600; } small { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tx { min-width: 0; }
+.bts { grid-column: 2 / 4; display: flex; gap: 6px; margin-top: 8px; animation: rise .3s .55s both; }
+button { all: unset; box-sizing: border-box; cursor: default; height: 28px; padding: 0 13px; border-radius: 14px; background: var(--btn); font-size: 12.5px; font-weight: 500; text-align: center; transition: background .12s, transform .25s cubic-bezier(.3, 1.7, .5, 1); }
+button:active { background: var(--press); transform: scale(.94); transition-duration: .05s; } button:focus-visible { outline: 2px solid #0A84FF; }
+.go1 { background: var(--ink); color: var(--bg); } .go1:active { background: var(--soft); }
+.x { width: 26px; height: 26px; padding: 0; border-radius: 13px; background: none; display: grid; place-items: center; align-self: start; color: var(--soft); } .x:hover { background: var(--btn); } .x svg { width: 14px; height: 14px; stroke-width: 2.2; }
+svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.ic { width: 46px; height: 46px; overflow: visible; }
+.t { stroke: var(--track); stroke-width: 3; } .p { stroke: #0A84FF; stroke-width: 3; transform: rotate(-90deg); transform-origin: 24px 24px; stroke-dasharray: 126; transition: stroke-dashoffset .25s linear; }
+.p.any { stroke-dashoffset: 90; animation: turn 1s linear infinite; }
+.fill { fill: var(--ok); stroke: none; transform: scale(0); transform-origin: 24px 24px; }
+.ok, .no { stroke: #fff; stroke-width: 3.2; stroke-dasharray: 30; stroke-dashoffset: 30; }
+.arrow { animation: drop 1.05s cubic-bezier(.5, 0, .4, 1) infinite; } .tray { transform-origin: 24px 32px; animation: catch 1.05s infinite; }
+.done .p { stroke: var(--ok); stroke-dashoffset: 0 !important; animation: none; }
+.done .arrow { animation: land .4s cubic-bezier(.5, 0, .7, .4) both; } .done .tray { animation: fade .15s .36s both; }
+.done .fill { animation: pop .5s .36s cubic-bezier(.2, 1.7, .4, 1) both; } .done .ok { animation: draw .3s .56s ease-out both; }
+.done .burst { animation: burst .55s .4s ease-out both; }
+.burst { stroke: var(--ok); stroke-width: 2.5; stroke-dasharray: 1 15.5; opacity: 0; transform-origin: 24px 24px; }
+.bad .p { stroke: var(--bad); animation: none; } .bad .arrow, .bad .tray { display: none; } .bad .fill { fill: var(--bad); animation: pop .4s both; } .bad .no { animation: draw .25s .2s both; }
+@keyframes turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+@keyframes drop { 0% { transform: translateY(-9px); opacity: 0; } 25% { opacity: 1; } 65% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(5px); opacity: 0; } }
+@keyframes catch { 0%, 58%, 100% { transform: none; } 70% { transform: translateY(1.6px) scaleX(1.1); } }
+@keyframes land { from { transform: translateY(-12px); opacity: 0; } 50% { opacity: 1; } to { transform: translateY(6px); opacity: 0; } }
+@keyframes fade { to { opacity: 0; } } @keyframes pop { from { transform: scale(0); } to { transform: scale(1); } } @keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes burst { from { opacity: 1; transform: scale(.9); } to { opacity: 0; transform: scale(1.45); } } @keyframes rise { from { opacity: 0; transform: translateY(5px); } }
+@media (prefers-reduced-motion: reduce) { *, .done * { animation-duration: .01s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition: none !important; } .arrow { animation: none; } }

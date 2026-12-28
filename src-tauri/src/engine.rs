@@ -263,7 +263,16 @@ mod imp {
         core.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
                 let h = h.clone();
-                std::thread::spawn(move || crate::close_tab(&h, id));
+                std::thread::spawn(move || {
+                    // O motor fecha a aba que virou download; o aviso do download pode chegar logo depois.
+                    for _ in 0..20 {
+                        if !crate::tab(&h, id).is_some_and(|t| t.waiting) || crate::downloading(&h, id) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    crate::close_tab(&h, id)
+                });
                 Ok(())
             })),
             &mut token,
@@ -301,6 +310,92 @@ mod imp {
             out.extend_from_slice(&buf[..n as usize]);
         }
         (out.len() > 60).then(|| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    }
+
+    // Downloads em andamento, para mostrar o progresso e poder cancelar. Só existem na thread principal.
+    thread_local! {
+        static RUNNING: std::cell::RefCell<std::collections::HashMap<u32, ICoreWebView2DownloadOperation>> = Default::default();
+    }
+
+    /// Acompanha o progresso. O começo e o fim chegam por `on_download`, que já deu nome ao arquivo.
+    pub fn attach_downloads(wv: &Webview, app: AppHandle) {
+        let _ = wv.with_webview(move |pw| unsafe {
+            let mut token = 0i64;
+            let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let op = args.DownloadOperation()?;
+                let Some(id) = crate::download_id(&app, &text(|p| args.ResultFilePath(p))) else { return Ok(()) };
+                let (h, mut token) = (app.clone(), 0i64);
+                let last = std::cell::Cell::new(None::<std::time::Instant>);
+                op.add_BytesReceivedChanged(
+                    &BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+                        let Some(op) = op else { return Ok(()) };
+                        if last.get().is_some_and(|t| t.elapsed() < Duration::from_millis(150)) {
+                            return Ok(());
+                        }
+                        last.set(Some(std::time::Instant::now()));
+                        let (mut got, mut total) = (0i64, 0i64);
+                        op.BytesReceived(&mut got)?;
+                        op.TotalBytesToReceive(&mut total)?;
+                        crate::on_progress(&h, id, got, total);
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                op.add_StateChanged(
+                    &StateChangedEventHandler::create(Box::new(move |op, _| {
+                        let Some(op) = op else { return Ok(()) };
+                        let mut s = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                        op.State(&mut s)?;
+                        if s != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                            RUNNING.with(|r| r.borrow_mut().remove(&id));
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+                let mut total = 0i64;
+                if op.TotalBytesToReceive(&mut total).is_ok() && total > 0 {
+                    crate::on_progress(&app, id, 0, total);
+                }
+                RUNNING.with(|r| r.borrow_mut().insert(id, op));
+                Ok(())
+            }));
+            let r = pw.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_4>()).and_then(|c| c.add_DownloadStarting(&handler, &mut token));
+            if let Err(e) = r {
+                eprintln!("Orla: progresso dos downloads: {e:?}");
+            }
+        });
+    }
+
+    /// O motor ainda está recebendo este arquivo? Só na thread principal.
+    pub fn receiving(id: u32) -> bool {
+        RUNNING.with(|r| {
+            let r = r.borrow();
+            let Some(op) = r.get(&id) else { return false };
+            let mut s = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            // Quando a conexão cai, o estado continua "em andamento" e só o motivo muda.
+            let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+            let ok = unsafe { op.State(&mut s).and_then(|_| op.InterruptReason(&mut why)) }.is_ok();
+            ok && s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS && why == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE
+        })
+    }
+
+    pub fn cancel_download(app: &AppHandle, id: u32) {
+        let _ = app.run_on_main_thread(move || {
+            let op = RUNNING.with(|r| r.borrow_mut().remove(&id));
+            if let Some(op) = op {
+                let _ = unsafe { op.Cancel() };
+            }
+        });
+    }
+
+    /// Mostra a janela sem tirar a pessoa do que ela está fazendo.
+    pub fn show_quietly(w: &tauri::Window) {
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        if let Ok(h) = w.hwnd() {
+            let _ = unsafe { ShowWindow(windows::Win32::Foundation::HWND(h.0), SW_SHOWNOACTIVATE) };
+        }
     }
 
     /// O Windows abre os links com o Orla?
@@ -449,6 +544,14 @@ mod imp {
     pub fn attach_tab(_: &Webview, _: AppHandle, _: u32) {}
     pub fn offer_passwords(_: &Webview) {}
     pub type Env = ();
+    pub fn attach_downloads(_: &Webview, _: AppHandle) {}
+    pub fn cancel_download(_: &AppHandle, _: u32) {}
+    pub fn receiving(_: u32) -> bool {
+        true
+    }
+    pub fn show_quietly(w: &tauri::Window) {
+        let _ = w.show();
+    }
     pub fn is_default() -> bool {
         false
     }
